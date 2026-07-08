@@ -23,10 +23,8 @@ from torch.utils._pytree import tree_map
 import bfm
 from bfm.agents.buffers.trajectory import TrajectoryDictBufferMultiDim, get_idxs
 from bfm.agents.buffers.transition import DictBuffer
-from bfm.manager_envs.g1.spec import (
-    BFMZERO_ROBOT_CONFIG,
+from bfm.manager_envs.mdp.spec import (
     assert_model_matches_bfmzero_contract,
-    load_bfmzero_g1_spec,
     resolve_repo_path,
 )
 from bfm.reward_tasks import RewardFunction, make_from_name
@@ -84,6 +82,8 @@ DEFAULT_REWARD_TASKS = [
     "sitonground",
 ]
 
+DEFAULT_ROBOT_CONFIG = "g1/g1_29dof_hard_waist_no_head"
+
 
 def _resolve_checkpoint(model_folder: Path, checkpoint_dir: Path | None) -> Path:
     checkpoint = Path(checkpoint_dir) if checkpoint_dir is not None else Path(model_folder) / "checkpoint"
@@ -102,12 +102,30 @@ def _resolve_robot_config(model_folder: Path, robot_config: str | None) -> str:
         configured = config.get("env", {}).get("robot_config")
         if configured:
             return str(configured)
-    return BFMZERO_ROBOT_CONFIG
+    return DEFAULT_ROBOT_CONFIG
 
 
-def _resolve_reward_xml(path: Path | None) -> Path:
+def _load_robot_spec(robot_config: str):
+    if robot_config.startswith("roban/"):
+        from bfm.manager_envs.config.roban.roban_spec import load_bfmzero_roban_spec
+
+        return load_bfmzero_roban_spec(robot_config)
+    if robot_config.startswith("g1/"):
+        from bfm.manager_envs.config.g1.g1_spec import load_bfmzero_g1_spec
+
+        return load_bfmzero_g1_spec(robot_config)
+    raise ValueError(f"Unsupported robot_config={robot_config!r}")
+
+
+def _default_reward_xml(robot_config: str) -> Path:
+    if robot_config.startswith("roban/"):
+        return BFM_DIR / "data" / "robots" / "roban_s22" / "xml" / "biped_s17.xml"
+    return BFM_DIR / "data" / "robots" / "g1" / "scene_29dof_freebase_noadditional_actuators.xml"
+
+
+def _resolve_reward_xml(path: Path | None, *, robot_config: str) -> Path:
     if path is None:
-        path = BFM_DIR / "data" / "robots" / "g1" / "scene_29dof_freebase_noadditional_actuators.xml"
+        path = _default_reward_xml(robot_config)
     path = Path(path).expanduser()
     if not path.is_absolute():
         path = resolve_repo_path(path)
@@ -273,6 +291,13 @@ def _rollout_reward_z(
     real_time: bool,
     real_time_dt: float,
 ) -> dict[str, float]:
+    if not robot_config.startswith("g1/"):
+        raise NotImplementedError(
+            "Reward-z rollout currently uses the lightweight G1 MuJoCo env only. "
+            "Run Roban reward inference with --skip-rollouts, or add a Roban rollout env."
+        )
+    from bfm.manager_envs.config.g1.g1_spec import load_bfmzero_g1_spec
+
     spec = load_bfmzero_g1_spec(robot_config)
     env = LightweightG1MujocoEnv(
         spec=spec,
@@ -333,7 +358,8 @@ def main(
     model_folder = Path(model_folder)
     checkpoint = _resolve_checkpoint(model_folder, checkpoint_dir)
     resolved_robot_config = _resolve_robot_config(model_folder, robot_config)
-    reward_xml = _resolve_reward_xml(reward_xml)
+    spec = _load_robot_spec(resolved_robot_config)
+    reward_xml = _resolve_reward_xml(reward_xml, robot_config=resolved_robot_config)
     tasks = list(DEFAULT_REWARD_TASKS if tasks is None else tasks)
     output_dir = model_folder / "reward_inference"
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -342,19 +368,31 @@ def main(
     model = _load_model_from_checkpoint_dir(checkpoint, device=_checkpoint_load_device(device))
     model.to(device)
     model.eval()
-    assert_model_matches_bfmzero_contract(model)
+    assert_model_matches_bfmzero_contract(model, expected_action_dim=spec.num_actions)
 
     if export_onnx:
-        history = "history_actor" in model.cfg.archi.actor.input_filter.key
-        onnx_path = _export_onnx(model, model_folder / "exported", history=history)
-        print(f"Exported actor ONNX to {onnx_path}", flush=True)
+        if spec.num_actions == 29:
+            history = "history_actor" in model.cfg.archi.actor.input_filter.key
+            onnx_path = _export_onnx(model, model_folder / "exported", history=history)
+            print(f"Exported actor ONNX to {onnx_path}", flush=True)
+        else:
+            print(
+                f"Skipping ONNX export for {resolved_robot_config}: exporter is G1/29DoF-specific.",
+                flush=True,
+            )
 
     start_t = time.time()
     replay_buffer = _load_replay_buffer(model_folder, device=buffer_device)
     print(f"Loaded replay buffer in {time.time() - start_t:.2f}s; size={replay_buffer.size()}", flush=True)
     reward_model = mujoco.MjModel.from_xml_path(str(reward_xml))
+    if reward_model.nu != spec.num_actions:
+        raise AssertionError(
+            f"Reward XML actuator count mismatch for {resolved_robot_config}: "
+            f"xml nu={reward_model.nu}, spec actions={spec.num_actions}."
+        )
     print(
-        f"Reward inference config model_folder={model_folder} checkpoint={checkpoint} reward_xml={reward_xml} "
+        f"Reward inference config model_folder={model_folder} checkpoint={checkpoint} "
+        f"robot_config={resolved_robot_config} reward_xml={reward_xml} "
         f"device={device} buffer_device={buffer_device} num_samples={num_samples} tasks={len(tasks)}",
         flush=True,
     )
@@ -373,6 +411,7 @@ def main(
     summary: dict[str, Any] = {
         "model_folder": str(model_folder),
         "checkpoint": str(checkpoint),
+        "robot_config": str(resolved_robot_config),
         "reward_xml": str(reward_xml),
         "num_samples": int(num_samples),
         "n_inferences": int(n_inferences),

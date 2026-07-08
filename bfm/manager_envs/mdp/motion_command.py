@@ -191,11 +191,7 @@ class BFMZeroMotionCommand(CommandTerm):
         if self.cfg.training_randomize_motions:
             env_ids_t = torch.as_tensor(env_ids, dtype=torch.long, device=self.device)
             if not self.provider.training_motions_loaded:
-                if self.cfg.training_max_num_seqs is None:
-                    max_num_seqs = min(self.num_envs, self.provider.motion_lib._num_unique_motions)
-                else:
-                    max_num_seqs = self.cfg.training_max_num_seqs
-                self.provider.load_for_training(max_num_seqs=max_num_seqs)
+                self.provider.load_for_training(max_num_seqs=self.cfg.training_max_num_seqs)
             local_ids, global_ids, motion_times = self.provider.sample_training_motions(
                 env_ids_t.numel(),
                 truncate_time=self.cfg.training_truncate_time,

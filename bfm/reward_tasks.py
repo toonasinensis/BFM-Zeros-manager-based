@@ -19,6 +19,20 @@ REWARD_LIMITS = {
     "m": [1.0, float("inf"), 0.1],
 }
 
+BODY_ALIASES = {
+    "pelvis": ("pelvis", "base_link"),
+    "torso_link": ("torso_link", "waist_yaw_link", "base_link"),
+    "left_wrist_roll_link": ("left_wrist_roll_link", "zarm_l4_link"),
+    "right_wrist_roll_link": ("right_wrist_roll_link", "zarm_r4_link"),
+    "left_knee_link": ("left_knee_link", "leg_l4_link"),
+    "right_knee_link": ("right_knee_link", "leg_r4_link"),
+}
+
+SENSOR_ALIASES = {
+    "imu-angular-velocity": ("imu-angular-velocity", "BodyGyro"),
+    "torso_link_subtreelinvel": ("torso_link_subtreelinvel", "BodyVel"),
+}
+
 
 def rot2eul(rotation: np.ndarray) -> np.ndarray:
     beta = -np.arcsin(rotation[2, 0])
@@ -27,40 +41,51 @@ def rot2eul(rotation: np.ndarray) -> np.ndarray:
     return np.array((alpha, beta, gamma))
 
 
+def _body_id(model: mujoco.MjModel, name: str) -> int:
+    for candidate in BODY_ALIASES.get(name, (name,)):
+        body_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, candidate)
+        if body_id >= 0:
+            return body_id
+    raise KeyError(f"MuJoCo body {name!r} is required for reward inference.")
+
+
+def _sensor_id(model: mujoco.MjModel, name: str) -> int:
+    for candidate in SENSOR_ALIASES.get(name, (name,)):
+        sensor_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SENSOR, candidate)
+        if sensor_id >= 0:
+            return sensor_id
+    raise KeyError(f"MuJoCo sensor {name!r} is required for reward inference.")
+
+
 def get_xpos(model: mujoco.MjModel, data: mujoco.MjData, name: str) -> np.ndarray:
-    body_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, name)
-    if body_id < 0:
-        raise KeyError(f"MuJoCo body {name!r} is required for reward inference.")
+    body_id = _body_id(model, name)
     return data.xpos[body_id].copy()
 
 
 def get_xmat(model: mujoco.MjModel, data: mujoco.MjData, name: str) -> np.ndarray:
-    body_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, name)
-    if body_id < 0:
-        raise KeyError(f"MuJoCo body {name!r} is required for reward inference.")
+    body_id = _body_id(model, name)
     return data.xmat[body_id].reshape((3, 3)).copy()
 
 
 def get_torso_upright(model: mujoco.MjModel, data: mujoco.MjData) -> float:
-    body_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "torso_link")
-    if body_id < 0:
-        raise KeyError("MuJoCo body 'torso_link' is required for reward inference.")
+    body_id = _body_id(model, "torso_link")
     return float(data.xmat[body_id][-2])
 
 
 def get_center_of_mass_linvel(model: mujoco.MjModel, data: mujoco.MjData) -> np.ndarray:
-    sensor_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SENSOR, "torso_link_subtreelinvel")
-    if sensor_id < 0:
-        raise KeyError("MuJoCo sensor 'torso_link_subtreelinvel' is required for reward inference.")
+    sensor_id = _sensor_id(model, "torso_link_subtreelinvel")
     start = model.sensor_adr[sensor_id]
     end = start + model.sensor_dim[sensor_id]
     return data.sensordata[start:end].copy()
 
 
 def get_sensor_data(model: mujoco.MjModel, data: mujoco.MjData, name: str) -> np.ndarray:
-    sensor_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SENSOR, name)
-    if sensor_id < 0:
-        raise KeyError(f"MuJoCo sensor {name!r} is required for reward inference.")
+    if name == "upvector_torso":
+        sensor_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SENSOR, name)
+        if sensor_id < 0:
+            return get_xmat(model, data, "torso_link")[:, 2]
+    else:
+        sensor_id = _sensor_id(model, name)
     start = model.sensor_adr[sensor_id]
     end = start + model.sensor_dim[sensor_id]
     return data.sensordata[start:end].copy()
@@ -232,8 +257,8 @@ class ArmsReward(RewardFunction):
         left_limits = REWARD_LIMITS[self.left_pose]
         right_limits = REWARD_LIMITS[self.right_pose]
         center_of_mass_velocity = get_center_of_mass_linvel(model, data)
-        left_height = data.body("left_wrist_roll_link").xpos[-1]
-        right_height = data.body("right_wrist_roll_link").xpos[-1]
+        left_height = get_xpos(model, data, "left_wrist_roll_link")[-1]
+        right_height = get_xpos(model, data, "right_wrist_roll_link")[-1]
         standing = rewards.tolerance(
             root_height,
             bounds=(self.stand_height, float("inf")),
@@ -375,8 +400,8 @@ class MoveArmsReward(RewardFunction):
 
         left_limits = REWARD_LIMITS[self.left_pose]
         right_limits = REWARD_LIMITS[self.right_pose]
-        left_height = data.body("left_wrist_roll_link").xpos[-1]
-        right_height = data.body("right_wrist_roll_link").xpos[-1]
+        left_height = get_xpos(model, data, "left_wrist_roll_link")[-1]
+        right_height = get_xpos(model, data, "right_wrist_roll_link")[-1]
         left_arm = rewards.tolerance(
             left_height,
             bounds=(left_limits[0], left_limits[1]),
@@ -476,8 +501,8 @@ class SpinArmsReward(RewardFunction):
         )
         left_limits = REWARD_LIMITS[self.left_pose]
         right_limits = REWARD_LIMITS[self.right_pose]
-        left_height = data.body("left_wrist_roll_link").xpos[-1]
-        right_height = data.body("right_wrist_roll_link").xpos[-1]
+        left_height = get_xpos(model, data, "left_wrist_roll_link")[-1]
+        right_height = get_xpos(model, data, "right_wrist_roll_link")[-1]
         left_arm = rewards.tolerance(
             left_height,
             bounds=(left_limits[0], left_limits[1]),

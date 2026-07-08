@@ -145,18 +145,24 @@ class BFMZeroManagerTrackingEvaluation:
         )
 
     def _motion_name(self, provider: BFMZeroMotionProvider, motion_id: int) -> str:
-        provider.load_for_global_motion(motion_id)
-        return str(provider.motion_lib.curr_motion_keys[provider.local_motion_id])
+        local_motion_id = int(
+            provider.local_ids_for_global(torch.tensor([motion_id], dtype=torch.long, device=provider.device))[0].item()
+        )
+        return str(provider.motion_lib.curr_motion_keys[local_motion_id])
 
     def _reference(self, provider: BFMZeroMotionProvider, model, motion_id: int, device: torch.device) -> _MotionReference:
-        backward_obs, ref_dict = provider.reference_backward_observation(
-            motion_id,
+        local_motion_id = int(
+            provider.local_ids_for_global(torch.tensor([motion_id], dtype=torch.long, device=provider.device))[0].item()
+        )
+        backward_obs, ref_dict = provider.reference_backward_observation_local(
+            local_motion_id,
             step_dt=self._step_dt,
             use_root_height_obs=True,
+            context=f"motion={motion_id}",
         )
         return _MotionReference(
             motion_id=motion_id,
-            motion_file=self._motion_name(provider, motion_id),
+            motion_file=str(provider.motion_lib.curr_motion_keys[local_motion_id]),
             z=_tracking_z(model, backward_obs, device),
             state=backward_obs["state"].detach().cpu(),
             dof_pos=ref_dict["dof_pos"].detach().cpu(),
@@ -238,6 +244,8 @@ class BFMZeroManagerTrackingEvaluation:
                 run_metrics = {}
                 for start in range(0, len(motion_ids), env.num_envs):
                     chunk = motion_ids[start : start + env.num_envs]
+                    chunk_t = torch.tensor(chunk, dtype=torch.long, device=device)
+                    provider.load_for_global_motion_batch(chunk_t)
                     assigned = torch.tensor(
                         [chunk[i % len(chunk)] for i in range(env.num_envs)],
                         dtype=torch.long,

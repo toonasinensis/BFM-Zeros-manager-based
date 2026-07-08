@@ -1,0 +1,154 @@
+# @package _global_
+
+defaults:
+  - robot_base
+
+robot:
+  num_bodies: 24
+  torso_name: "base_link"
+  foot_name: "6_link"
+  ankle_roll_dof_names: ["leg_l6_joint", "leg_r6_joint"]
+  penalize_contacts_on: ["base_link", "waist_yaw", "zarm", "leg_l1", "leg_r1"]
+
+  dof_names: [
+    "leg_l1_joint", "leg_l2_joint", "leg_l3_joint", "leg_l4_joint", "leg_l5_joint", "leg_l6_joint",
+    "leg_r1_joint", "leg_r2_joint", "leg_r3_joint", "leg_r4_joint", "leg_r5_joint", "leg_r6_joint",
+    "waist_yaw_joint",
+    "zarm_l1_joint", "zarm_l2_joint", "zarm_l3_joint", "zarm_l4_joint",
+    "zarm_r1_joint", "zarm_r2_joint", "zarm_r3_joint", "zarm_r4_joint",
+  ]
+
+  body_names: [
+    "base_link",
+    "leg_l1_link", "leg_l2_link", "leg_l3_link", "leg_l4_link", "leg_l5_link", "leg_l6_link",
+    "leg_r1_link", "leg_r2_link", "leg_r3_link", "leg_r4_link", "leg_r5_link", "leg_r6_link",
+    "waist_yaw_link",
+    "zarm_l1_link", "zarm_l2_link", "zarm_l3_link", "zarm_l4_link",
+    "zarm_r1_link", "zarm_r2_link", "zarm_r3_link", "zarm_r4_link",
+    "zhead_1_link", "zhead_2_link",
+  ]
+
+  dof_vel_limit_list: [
+    32., 32., 32., 20., 32., 32.,
+    32., 32., 32., 20., 32., 32.,
+    32.,
+    32., 32., 32., 32.,
+    32., 32., 32., 32.,
+  ]
+  dof_effort_limit_list: [
+    150., 150., 70., 150., 74., 74.,
+    150., 150., 70., 150., 74., 74.,
+    80.,
+    14.1, 37.0, 37.0, 37.0,
+    14.1, 37.0, 37.0, 37.0,
+  ]
+  dof_armature_list: [
+    0.0493, 0.0493, 0.03178707, 0.0493, 0.036, 0.036,
+    0.0493, 0.0493, 0.03178707, 0.0493, 0.036, 0.036,
+    0.03178707,
+    0.015, 0.018, 0.018, 0.018,
+    0.015, 0.018, 0.018, 0.018,
+  ]
+  dof_joint_friction_list: [
+    0.02, 0.02, 0.02, 0.02, 0.02, 0.02,
+    0.02, 0.02, 0.02, 0.02, 0.02, 0.02,
+    0.02,
+    0.02, 0.02, 0.02, 0.02,
+    0.02, 0.02, 0.02, 0.02,
+  ]
+
+  init_state:
+    default_joint_angles:
+      leg_l1_joint: 0.0
+      leg_l2_joint: 0.0
+      leg_l3_joint: 0.0
+      leg_l4_joint: 0.0
+      leg_l5_joint: 0.0
+      leg_l6_joint: 0.0
+      leg_r1_joint: 0.0
+      leg_r2_joint: 0.0
+      leg_r3_joint: 0.0
+      leg_r4_joint: 0.0
+      leg_r5_joint: 0.0
+      leg_r6_joint: 0.0
+      waist_yaw_joint: 0.0
+      zarm_l1_joint: 0.0
+      zarm_l2_joint: 0.0
+      zarm_l3_joint: 0.0
+      zarm_l4_joint: 0.0
+      zarm_r1_joint: 0.0
+      zarm_r2_joint: 0.0
+      zarm_r3_joint: 0.0
+      zarm_r4_joint: 0.0
+
+  randomize_link_body_names: [
+    "base_link",
+    "leg_l1_link", "leg_l2_link", "leg_l3_link", "leg_l4_link",
+    "leg_r1_link", "leg_r2_link", "leg_r3_link", "leg_r4_link",
+  ]
+
+  control:
+    stiffness:
+      leg_l1: 90.1792
+      leg_l2: 150.0984
+      leg_l3: 40.1792
+      leg_l4: 150.0984
+      leg_l5: 34.2506
+      leg_l6: 34.2506
+      leg_r1: 90.1792
+      leg_r2: 150.0984
+      leg_r3: 40.1792
+      leg_r4: 150.0984
+      leg_r5: 34.2506
+      leg_r6: 34.2506
+      waist_yaw: 40.1792
+      zarm_l1: 14.2506
+      zarm_l2: 14.2506
+      zarm_l3: 14.2506
+      zarm_l4: 14.2506
+      zarm_r1: 14.2506
+      zarm_r2: 14.2506
+      zarm_r3: 14.2506
+      zarm_r4: 14.2506
+    damping:
+      leg_l1: 3.5579
+      leg_l2: 8.3088
+      leg_l3: 3.5579
+      leg_l4: 8.3088
+      leg_l5: 2.9072
+      leg_l6: 2.9072
+      leg_r1: 3.5579
+      leg_r2: 8.3088
+      leg_r3: 3.5579
+      leg_r4: 8.3088
+      leg_r5: 2.9072
+      leg_r6: 2.9072
+      waist_yaw: 3.5579
+      zarm_l1: 1.9072
+      zarm_l2: 1.9072
+      zarm_l3: 1.9072
+      zarm_l4: 1.9072
+      zarm_r1: 1.9072
+      zarm_r2: 1.9072
+      zarm_r3: 1.9072
+      zarm_r4: 1.9072
+    action_scale: 0.25
+    action_clip_value: 5.0
+    action_rescale: true
+    normalize_action_from: 1.0
+    normalize_action_to: 5.0
+
+  asset:
+    usd_file: "roban_s22/biped_s17.usd"
+
+  motion:
+    # nums_extend_bodies: 1
+    # extend_config:
+    #   - joint_name: "head_link"
+    #     parent_name: "waist_yaw_link"
+    #     pos: [0.0, 0.0, 0.35]
+    #     rot: [1.0, 0.0, 0.0, 0.0]
+    asset:
+      assetRoot: "bfm/data/robots/roban_s22/"
+      assetFileName: "xml/biped_s17.xml"
+      urdfFileName: "urdf/biped_s17.urdf"

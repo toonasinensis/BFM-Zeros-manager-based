@@ -8,6 +8,7 @@ import numpy as np
 import torch
 from loguru import logger
 
+from bfm.utils.torch_utils import quat_apply, quat_mul
 from bfm.utils.torch_utils import slerp
 
 from .spec import BFMZeroRobotSpec
@@ -117,9 +118,52 @@ class _NamedNpzMotionSource:
     def _body_permutation(self, body_names: tuple[str, ...], path: Path) -> np.ndarray:
         cached = self._body_permutation_cache.get(body_names)
         if cached is None:
-            cached = _name_permutation(body_names, self.spec.observation_body_names, context="body", path=path)
+            cached = _name_permutation(body_names, self.spec.motion_body_names, context="body", path=path)
             self._body_permutation_cache[body_names] = cached
         return cached
+
+    def _append_extend_bodies(
+        self,
+        *,
+        body_pos_t: torch.Tensor,
+        body_quat_t: torch.Tensor,
+        body_lin_vel_t: torch.Tensor,
+        body_ang_vel_t: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        if not self.spec.extend_body_configs:
+            return body_pos_t, body_quat_t, body_lin_vel_t, body_ang_vel_t
+        name_to_index = {name: index for index, name in enumerate(self.spec.motion_body_names)}
+        pos_out = [body_pos_t]
+        quat_out = [body_quat_t]
+        lin_vel_out = [body_lin_vel_t]
+        ang_vel_out = [body_ang_vel_t]
+        for cfg in self.spec.extend_body_configs:
+            parent_name = str(cfg["parent_name"])
+            if parent_name not in name_to_index:
+                raise KeyError(f"extend body parent {parent_name!r} is not in motion body names")
+            parent_index = name_to_index[parent_name]
+            parent_pos = body_pos_t[:, parent_index]
+            parent_quat = body_quat_t[:, parent_index]
+            parent_lin_vel = body_lin_vel_t[:, parent_index]
+            parent_ang_vel = body_ang_vel_t[:, parent_index]
+            local_pos = torch.tensor(cfg["pos"], dtype=body_pos_t.dtype).reshape(1, 3).expand(parent_pos.shape[0], -1)
+            local_rot_wxyz = torch.tensor(cfg["rot"], dtype=body_quat_t.dtype).reshape(1, 4).expand(parent_pos.shape[0], -1)
+            local_rot_xyzw = local_rot_wxyz[:, [1, 2, 3, 0]]
+            offset = quat_apply(parent_quat, local_pos, w_last=True)
+            child_pos = parent_pos + offset
+            child_quat = quat_mul(parent_quat, local_rot_xyzw, w_last=True)
+            child_lin_vel = parent_lin_vel + torch.cross(parent_ang_vel, offset, dim=-1)
+            child_ang_vel = parent_ang_vel
+            pos_out.append(child_pos[:, None])
+            quat_out.append(child_quat[:, None])
+            lin_vel_out.append(child_lin_vel[:, None])
+            ang_vel_out.append(child_ang_vel[:, None])
+        return (
+            torch.cat(pos_out, dim=1),
+            torch.cat(quat_out, dim=1),
+            torch.cat(lin_vel_out, dim=1),
+            torch.cat(ang_vel_out, dim=1),
+        )
 
     def build_motion(self, motion_path: Path, *, max_len: int = -1) -> _LoadedMotion:
         motion_path = Path(motion_path)
@@ -194,6 +238,12 @@ class _NamedNpzMotionSource:
         joint_vel_t = torch.from_numpy(joint_vel)
         body_lin_vel_t = torch.from_numpy(body_lin_vel)
         body_ang_vel_t = torch.from_numpy(body_ang_vel)
+        body_pos_extend_t, body_quat_extend_t, body_lin_vel_extend_t, body_ang_vel_extend_t = self._append_extend_bodies(
+            body_pos_t=body_pos_t,
+            body_quat_t=body_quat_t,
+            body_lin_vel_t=body_lin_vel_t,
+            body_ang_vel_t=body_ang_vel_t,
+        )
 
         num_motion_bodies = len(self.spec.motion_body_names)
         local_rotation_xyzw = torch.zeros_like(body_quat_t)
@@ -208,10 +258,10 @@ class _NamedNpzMotionSource:
             global_velocity=body_lin_vel_t[:, :num_motion_bodies],
             dof_vels=joint_vel_t,
             dof_pos=joint_pos_t,
-            global_translation_extend=body_pos_t,
-            global_rotation_xyzw_extend=body_quat_t,
-            global_velocity_extend=body_lin_vel_t,
-            global_angular_velocity_extend=body_ang_vel_t,
+            global_translation_extend=body_pos_extend_t,
+            global_rotation_xyzw_extend=body_quat_extend_t,
+            global_velocity_extend=body_lin_vel_extend_t,
+            global_angular_velocity_extend=body_ang_vel_extend_t,
             fps=self.motion_fps,
         )
 
@@ -296,8 +346,6 @@ class BFMZeroNamedNpzMotionLib:
         self._sampling_batch_prob = batch_prob
 
     def load_motions_for_training(self, max_num_seqs: int | None = None) -> None:
-        if max_num_seqs is not None and max_num_seqs > self.num_envs:
-            raise AssertionError("max_num_seqs must be <= num_envs")
         if self.all_motions_loaded:
             return
         if max_num_seqs is None or max_num_seqs >= self._num_unique_motions:

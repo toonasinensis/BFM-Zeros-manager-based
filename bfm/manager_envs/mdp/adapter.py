@@ -6,10 +6,10 @@ from typing import Any, Callable
 
 import torch
 
-from bfm.utils.torch_utils import quat_mul, quat_rotate
+from bfm.utils.torch_utils import quat_apply, quat_mul, quat_rotate
 
 from .motion_command import BFMZeroMotionCommand
-from .observations import bfmzero_privileged_state_terms, bfmzero_state_terms
+from .observations import bfmzero_state_terms, compute_humanoid_observations_max
 from .motion_provider import finite_dict_assert
 from .rewards import (
     BFMZERO_ENV_REWARD_SCALES,
@@ -34,13 +34,91 @@ def _default_robot_config() -> str:
     return BFMZERO_ROBOT_CONFIG
 
 
+def _append_extend_body_tensors(
+    spec: BFMZeroRobotSpec,
+    *,
+    body_pos_w: torch.Tensor,
+    body_quat_w: torch.Tensor,
+    body_lin_vel_w: torch.Tensor,
+    body_ang_vel_w: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    if not spec.extend_body_configs:
+        return body_pos_w, body_quat_w, body_lin_vel_w, body_ang_vel_w
+    name_to_index = {name: index for index, name in enumerate(spec.body_names)}
+    pos_out = [body_pos_w]
+    quat_out = [body_quat_w]
+    lin_vel_out = [body_lin_vel_w]
+    ang_vel_out = [body_ang_vel_w]
+    for cfg in spec.extend_body_configs:
+        parent_name = str(cfg["parent_name"])
+        if parent_name not in name_to_index:
+            raise KeyError(f"extend body parent {parent_name!r} is not in robot body names")
+        parent_index = name_to_index[parent_name]
+        parent_pos = body_pos_w[:, parent_index]
+        parent_quat = body_quat_w[:, parent_index]
+        parent_lin_vel = body_lin_vel_w[:, parent_index]
+        parent_ang_vel = body_ang_vel_w[:, parent_index]
+        local_pos = torch.tensor(cfg["pos"], dtype=body_pos_w.dtype, device=body_pos_w.device).reshape(1, 3).expand(parent_pos.shape[0], -1)
+        local_rot = torch.tensor(cfg["rot"], dtype=body_quat_w.dtype, device=body_quat_w.device).reshape(1, 4).expand(parent_pos.shape[0], -1)
+        offset = quat_apply(parent_quat, local_pos, w_last=False)
+        child_pos = parent_pos + offset
+        child_quat = quat_mul(parent_quat, local_rot, w_last=False)
+        child_lin_vel = parent_lin_vel + torch.cross(parent_ang_vel, offset, dim=-1)
+        child_ang_vel = parent_ang_vel
+        pos_out.append(child_pos[:, None])
+        quat_out.append(child_quat[:, None])
+        lin_vel_out.append(child_lin_vel[:, None])
+        ang_vel_out.append(child_ang_vel[:, None])
+    return (
+        torch.cat(pos_out, dim=1),
+        torch.cat(quat_out, dim=1),
+        torch.cat(lin_vel_out, dim=1),
+        torch.cat(ang_vel_out, dim=1),
+    )
+
+
+def _privileged_state_terms_with_extend(spec: BFMZeroRobotSpec, robot, body_ids: torch.Tensor) -> dict[str, torch.Tensor]:
+    body_pos_w = robot.data.body_pos_w[:, body_ids]
+    body_quat_w = robot.data.body_quat_w[:, body_ids]
+    body_lin_vel_w = robot.data.body_lin_vel_w[:, body_ids]
+    body_ang_vel_w = robot.data.body_ang_vel_w[:, body_ids]
+    body_pos_w, body_quat_w, body_lin_vel_w, body_ang_vel_w = _append_extend_body_tensors(
+        spec,
+        body_pos_w=body_pos_w,
+        body_quat_w=body_quat_w,
+        body_lin_vel_w=body_lin_vel_w,
+        body_ang_vel_w=body_ang_vel_w,
+    )
+    obs_dict = compute_humanoid_observations_max(
+        body_pos_w,
+        body_quat_w,
+        body_lin_vel_w,
+        body_ang_vel_w,
+        local_root_obs=True,
+        root_height_obs=True,
+        quat_format="wxyz",
+    )
+    return {"privileged_state": torch.cat([value for value in obs_dict.values()], dim=-1)}
+
+
 def _default_load_robot_spec(robot_config: str) -> BFMZeroRobotSpec:
+    if robot_config.startswith("roban/"):
+        from bfm.manager_envs.config.roban.roban_spec import load_bfmzero_roban_spec
+
+        return load_bfmzero_roban_spec(robot_config)
+
     from bfm.manager_envs.config.g1.g1_spec import load_bfmzero_g1_spec
 
     return load_bfmzero_g1_spec(robot_config)
 
 
 def _default_assert_robot_spec_consistent(spec: BFMZeroRobotSpec) -> None:
+    if spec.config_name.startswith("roban/"):
+        from bfm.manager_envs.config.roban.roban_spec import assert_bfmzero_spec_consistent
+
+        assert_bfmzero_spec_consistent(spec)
+        return
+
     from bfm.manager_envs.config.g1.g1_spec import assert_bfmzero_spec_consistent
 
     assert_bfmzero_spec_consistent(spec)
@@ -60,6 +138,23 @@ def _default_build_manager_env(
     enable_domain_randomization: bool,
     render_mode: str | None,
 ):
+    if robot_config.startswith("roban/"):
+        from bfm.manager_envs.config.roban.roban_env_cfg import build_bfmzero_manager_env
+
+        return build_bfmzero_manager_env(
+            num_envs=num_envs,
+            device=device,
+            motion_file=motion_file,
+            robot_config=robot_config,
+            default_motion_id=default_motion_id,
+            episode_length_s=episode_length_s,
+            training_randomize_motions=training_randomize_motions,
+            training_max_num_seqs=training_max_num_seqs,
+            base_ang_vel_obs_scale=base_ang_vel_obs_scale,
+            enable_domain_randomization=enable_domain_randomization,
+            render_mode=render_mode,
+        )
+
     from bfm.manager_envs.config.g1.g1_env_cfg import build_bfmzero_manager_env
 
     return build_bfmzero_manager_env(
@@ -78,14 +173,15 @@ def _default_build_manager_env(
 
 
 class BFMZeroHistory:
-    def __init__(self, num_envs: int, device: torch.device | str):
+    def __init__(self, num_envs: int, device: torch.device | str, num_actions: int = 29):
         self.num_envs = int(num_envs)
         self.device = torch.device(device)
+        self.num_actions = int(num_actions)
         self.dims = {
-            "actions": 29,
+            "actions": self.num_actions,
             "base_ang_vel": 3,
-            "dof_pos": 29,
-            "dof_vel": 29,
+            "dof_pos": self.num_actions,
+            "dof_vel": self.num_actions,
             "projected_gravity": 3,
         }
         self.history = {
@@ -176,7 +272,7 @@ class BFMZeroManagerVectorEnvAdapter:
             dtype=torch.long,
             device=self.device,
         )
-        self.history = BFMZeroHistory(self.num_envs, self.device)
+        self.history = BFMZeroHistory(self.num_envs, self.device, num_actions=self.spec.num_actions)
         self.last_action = torch.zeros(self.num_envs, self.spec.num_actions, dtype=torch.float32, device=self.device)
         self.unwrapped.bfmzero_last_action_obs = self.last_action.clone()
         self.aux_reward_names = tuple(name for name in BFMZERO_RAW_AUX_REWARD_NAMES if name in self._reward_term_names())
@@ -229,7 +325,7 @@ class BFMZeroManagerVectorEnvAdapter:
         return tuple(getattr(self.unwrapped.reward_manager, "_term_names", ()))
 
     def assert_checkpoint_contract(self, model: Any, obs: dict[str, torch.Tensor] | None = None) -> None:
-        assert_model_matches_bfmzero_contract(model, obs)
+        assert_model_matches_bfmzero_contract(model, obs, expected_action_dim=self.spec.num_actions)
 
     def _processed_action_obs(self, action: torch.Tensor | None = None) -> torch.Tensor:
         if action is None:
@@ -248,13 +344,7 @@ class BFMZeroManagerVectorEnvAdapter:
             joint_ids=self.joint_indexes,
             base_ang_vel_obs_scale=self.base_ang_vel_obs_scale,
         )
-        terms.update(
-            bfmzero_privileged_state_terms(
-                self.robot,
-                body_ids=self.body_indexes,
-                root_height_obs=True,
-            )
-        )
+        terms.update(_privileged_state_terms_with_extend(self.spec, self.robot, self.body_indexes))
         action_obs = self._processed_action_obs(processed_action)
         terms["last_action"] = action_obs
         terms["history_actor"] = self.history.query_actor()

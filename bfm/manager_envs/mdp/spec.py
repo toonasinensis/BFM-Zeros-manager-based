@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -56,6 +56,7 @@ class BFMZeroRobotSpec:
     penalize_contacts_on: tuple[str, ...]
     randomize_link_body_names: tuple[str, ...]
     num_bodies: int
+    extend_body_configs: tuple[dict[str, Any], ...] = field(default_factory=tuple, kw_only=True)
 
     @property
     def num_actions(self) -> int:
@@ -63,7 +64,7 @@ class BFMZeroRobotSpec:
 
     @property
     def observation_body_names(self) -> tuple[str, ...]:
-        return self.motion_body_names
+        return self.motion_body_names + tuple(str(cfg["joint_name"]) for cfg in self.extend_body_configs)
 
     @property
     def default_joint_pos(self) -> tuple[float, ...]:
@@ -147,6 +148,15 @@ def robot_spec_kwargs(config_name: str, robot: Any, *, bfm_dir: Path | None = No
     mjcf_path = motion_asset_root / robot.motion.asset.assetFileName
 
     motion_body_names = robot.motion.get("body_names", robot.body_names)
+    extend_body_configs = tuple(
+        {
+            "joint_name": str(cfg.joint_name),
+            "parent_name": str(cfg.parent_name),
+            "pos": as_tuple(cfg.pos, float),
+            "rot": as_tuple(cfg.rot, float),
+        }
+        for cfg in robot.motion.get("extend_config", [])
+    )
 
     return {
         "config_name": config_name,
@@ -176,6 +186,7 @@ def robot_spec_kwargs(config_name: str, robot: Any, *, bfm_dir: Path | None = No
         "penalize_contacts_on": as_tuple(robot.penalize_contacts_on, str),
         "randomize_link_body_names": as_tuple(robot.get("randomize_link_body_names", robot.body_names), str),
         "num_bodies": int(robot.num_bodies),
+        "extend_body_configs": extend_body_configs,
     }
 
 
@@ -206,10 +217,15 @@ def assert_robot_spec_consistent(spec: BFMZeroRobotSpec, *, expected_num_actions
         raise FileNotFoundError(f"Motion MJCF not found: {spec.mjcf_path}")
 
 
-def assert_model_matches_bfmzero_contract(model: Any, obs: dict[str, Any] | None = None) -> None:
+def assert_model_matches_bfmzero_contract(
+    model: Any,
+    obs: dict[str, Any] | None = None,
+    *,
+    expected_action_dim: int = 29,
+) -> None:
     action_dim = int(getattr(model, "action_dim", -1))
-    if action_dim != 29:
-        raise AssertionError(f"Checkpoint action_dim must be 29, got {action_dim}.")
+    if action_dim != int(expected_action_dim):
+        raise AssertionError(f"Checkpoint action_dim must be {int(expected_action_dim)}, got {action_dim}.")
     z_dim = int(model.cfg.archi.z_dim)
     if z_dim != 256:
         raise AssertionError(f"Checkpoint z_dim must be 256, got {z_dim}.")

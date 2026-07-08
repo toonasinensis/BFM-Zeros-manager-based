@@ -16,13 +16,34 @@ from bfm.manager_envs.config.g1.g1_spec import (
     BFMZERO_HISTORY_CONFIG,
     BFMZERO_HISTORY_ORDER,
     BFMZERO_NO_HEAD_ROBOT_CONFIG,
-    assert_bfmzero_spec_consistent,
-    load_bfmzero_g1_spec,
     resolve_repo_path,
 )
 from bfm.manager_envs.mdp.motion_provider import BFMZeroMotionProvider
 from bfm.manager_envs.mdp.observations import compute_humanoid_observations_max
 from bfm.utils.torch_utils import quat_rotate_inverse
+
+
+def _load_robot_spec(robot_config: str):
+    if robot_config.startswith("roban/"):
+        from bfm.manager_envs.config.roban.roban_spec import load_bfmzero_roban_spec
+
+        return load_bfmzero_roban_spec(robot_config)
+
+    from bfm.manager_envs.config.g1.g1_spec import load_bfmzero_g1_spec
+
+    return load_bfmzero_g1_spec(robot_config)
+
+
+def _assert_robot_spec_consistent(spec) -> None:
+    if spec.config_name.startswith("roban/"):
+        from bfm.manager_envs.config.roban.roban_spec import assert_bfmzero_spec_consistent
+
+        assert_bfmzero_spec_consistent(spec)
+        return
+
+    from bfm.manager_envs.config.g1.g1_spec import assert_bfmzero_spec_consistent
+
+    assert_bfmzero_spec_consistent(spec)
 
 
 def _to_numpy_tree(value):
@@ -306,8 +327,8 @@ class BFMZeroManagerIsaacConfig(BaseConfig):
 
         from bfm.manager_envs.mdp.adapter import BFMZeroManagerBuildConfig, BFMZeroManagerVectorEnvAdapter
 
-        spec = load_bfmzero_g1_spec(self.robot_config)
-        assert_bfmzero_spec_consistent(spec)
+        spec = _load_robot_spec(self.robot_config)
+        _assert_robot_spec_consistent(spec)
         motion_file = resolve_repo_path(self.lafan_tail_path)
         adapter = BFMZeroManagerVectorEnvAdapter.build(
             BFMZeroManagerBuildConfig(

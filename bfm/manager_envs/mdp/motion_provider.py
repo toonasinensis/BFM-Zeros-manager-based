@@ -126,9 +126,17 @@ class BFMZeroMotionProvider:
         motion_times = self.motion_lib.sample_time(local_motion_ids, truncate_time=truncate_time)
         return local_motion_ids, global_motion_ids, motion_times
 
+    def motion_length_local(self, local_motion_id: int) -> torch.Tensor:
+        return self.motion_lib.get_motion_length(torch.tensor([int(local_motion_id)], device=self.device))[0]
+
     def motion_length(self, global_motion_id: int) -> torch.Tensor:
         self.load_for_global_motion(global_motion_id)
-        return self.motion_lib.get_motion_length(torch.tensor([self.local_motion_id], device=self.device))[0]
+        return self.motion_length_local(self.local_motion_id)
+
+    def control_times_local(self, local_motion_id: int, step_dt: float) -> torch.Tensor:
+        length = self.motion_length_local(local_motion_id)
+        steps = int(torch.ceil(length / float(step_dt)).item())
+        return torch.arange(steps, dtype=torch.float32, device=self.device) * float(step_dt)
 
     def control_times(self, global_motion_id: int, step_dt: float) -> torch.Tensor:
         length = self.motion_length(global_motion_id)
@@ -139,6 +147,11 @@ class BFMZeroMotionProvider:
         self.load_for_global_motion(global_motion_id)
         motion_times = motion_times.to(device=self.device, dtype=torch.float32).reshape(-1)
         motion_ids = torch.full((motion_times.shape[0],), self.local_motion_id, dtype=torch.long, device=self.device)
+        return self.motion_lib.get_motion_state(motion_ids, motion_times)
+
+    def state_at_local_motion_times(self, local_motion_id: int, motion_times: torch.Tensor) -> dict[str, torch.Tensor]:
+        motion_times = motion_times.to(device=self.device, dtype=torch.float32).reshape(-1)
+        motion_ids = torch.full((motion_times.shape[0],), int(local_motion_id), dtype=torch.long, device=self.device)
         return self.motion_lib.get_motion_state(motion_ids, motion_times)
 
     def state_at_local_times(self, local_motion_ids: torch.Tensor, motion_times: torch.Tensor) -> dict[str, torch.Tensor]:
@@ -162,10 +175,28 @@ class BFMZeroMotionProvider:
         use_root_height_obs: bool = True,
         velocity_multiplier: float = 1.0,
     ) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
+        self.load_for_global_motion(global_motion_id)
+        return self.reference_backward_observation_local(
+            self.local_motion_id,
+            step_dt=step_dt,
+            use_root_height_obs=use_root_height_obs,
+            velocity_multiplier=velocity_multiplier,
+            context=f"motion={global_motion_id}",
+        )
+
+    def reference_backward_observation_local(
+        self,
+        local_motion_id: int,
+        *,
+        step_dt: float,
+        use_root_height_obs: bool = True,
+        velocity_multiplier: float = 1.0,
+        context: str | None = None,
+    ) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
         from .observations import compute_humanoid_observations_max
 
-        motion_times = self.control_times(global_motion_id, step_dt)
-        motion_state = self.state_at_times(global_motion_id, motion_times)
+        motion_times = self.control_times_local(local_motion_id, step_dt)
+        motion_state = self.state_at_local_motion_times(local_motion_id, motion_times)
 
         ref_body_pos = motion_state["rg_pos_t"]
         ref_body_rots_xyzw = motion_state["rg_rot_t_xyzw"]
@@ -192,7 +223,10 @@ class BFMZeroMotionProvider:
             w_last=True,
         )
         state = torch.cat([ref_dof_pos, ref_dof_vel, projected_gravity, ref_base_ang_vel], dim=-1)
-        last_action = ref_dof_pos
+        # Legacy humanoidverse tracking inference and the standalone expert buffer both
+        # use zero actions for the backward/context trajectory.
+        # last_action = ref_dof_pos
+        last_action = torch.zeros_like(ref_dof_pos)
 
         obs = {
             "state": state,
@@ -213,5 +247,5 @@ class BFMZeroMotionProvider:
             "ref_body_angular_vels": ref_body_angular_vels,
             "max_local_self_obs": max_local_self_obs,
         }
-        finite_dict_assert(obs, context=f"reference observation motion={global_motion_id}")
+        finite_dict_assert(obs, context=f"reference observation {context or f'local_motion={local_motion_id}'}")
         return obs, ref_dict
