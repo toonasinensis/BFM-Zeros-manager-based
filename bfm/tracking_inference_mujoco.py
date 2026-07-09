@@ -124,9 +124,6 @@ class LightweightG1MujocoEnv:
         physics_fps: float = 200.0,
         control_decimation: int = 4,
         base_ang_vel_obs_scale: float = BFMZERO_BASE_ANG_VEL_OBS_SCALE,
-        mujoco_armature_scale: float = 1.0,
-        mujoco_passive_damping: float = 0.0,
-        mujoco_frictionloss: float = 0.0,
     ):
         self.spec = spec
         self.device = torch.device(device)
@@ -137,9 +134,6 @@ class LightweightG1MujocoEnv:
         self.viewer = None
         self.show_reference = bool(show_reference)
         self.base_ang_vel_obs_scale = float(base_ang_vel_obs_scale)
-        self.mujoco_armature_scale = float(mujoco_armature_scale)
-        self.mujoco_passive_damping = float(mujoco_passive_damping)
-        self.mujoco_frictionloss = float(mujoco_frictionloss)
         self.reference_marker_pos: np.ndarray | None = None
         self.reference_marker_size = 0.035
 
@@ -207,9 +201,9 @@ class LightweightG1MujocoEnv:
         for index, joint_name in enumerate(self.spec.dof_names):
             joint_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, joint_name)
             dof_id = int(self.model.jnt_dofadr[joint_id])
-            self.model.dof_armature[dof_id] = float(self.spec.armatures[index]) * self.mujoco_armature_scale
-            self.model.dof_damping[dof_id] = self.mujoco_passive_damping
-            self.model.dof_frictionloss[dof_id] = self.mujoco_frictionloss
+            self.model.dof_armature[dof_id] = float(self.spec.armatures[index])
+            self.model.dof_damping[dof_id] = 0.0
+            self.model.dof_frictionloss[dof_id] = float(self.spec.joint_frictions[index])
 
     def reset_to_reference(self, ref_dict: dict[str, torch.Tensor], frame_id: int = 0) -> dict[str, torch.Tensor]:
         frame_id = int(frame_id)
@@ -593,9 +587,6 @@ def main(
     debug_trace_path: Path | None = None,
     debug_trace_steps: int = 5,
     print_rollout_steps: int = 3,
-    mujoco_armature_scale: float = 8.0,
-    mujoco_passive_damping: float = 0.0,
-    mujoco_frictionloss: float = 0.0,
 ) -> None:
     model_folder = Path(model_folder)
     checkpoint = _resolve_checkpoint(model_folder, checkpoint_dir)
@@ -640,14 +631,10 @@ def main(
         show_reference=show_reference,
         mujoco_xml=resolved_mujoco_xml,
         base_ang_vel_obs_scale=resolved_base_ang_vel_obs_scale,
-        mujoco_armature_scale=mujoco_armature_scale,
-        mujoco_passive_damping=mujoco_passive_damping,
-        mujoco_frictionloss=mujoco_frictionloss,
     )
     print(
         f"Slim MuJoCo env xml={env.mujoco_xml} physics_dt={env.dt:.6f} control_dt={env.control_dt:.6f} "
-        f"decimation={env.decimation} ctrl_offset={env.ctrl_offset} "
-        f"armature_scale={mujoco_armature_scale} passive_damping={mujoco_passive_damping} frictionloss={mujoco_frictionloss}",
+        f"decimation={env.decimation} ctrl_offset={env.ctrl_offset}",
         flush=True,
     )
     try:

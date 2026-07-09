@@ -14,25 +14,7 @@ uv run python scripts/inspect_named_npz.py /home/zhangqiqi/Downloads/BFM-Zeros-m
 
 ### generate usd
 ```bash
-#generate usd
-ACCEPT_EULA=Y uv run python scripts/generate_robot_usd.py \
-  --source mjcf \
-  --asset-path bfm/data/robots/roban_s22/xml/biped_s17.xml \
-  --usd-dir bfm/data/robots/roban_s22 \
-  --usd-file-name biped_s17.usd \
-  --force \
-  --clean-existing
-
-
-ACCEPT_EULA=Y uv run python scripts/generate_robot_usd.py \
-  --source urdf \
-  --asset-path bfm/data/robots/roban_s22/urdf/biped_s17.urdf \
-  --usd-dir bfm/data/robots/roban_s22 \
-  --usd-file-name biped_s17.usd \
-  --force \
-  --clean-existing
-
-#check dop and cody pos
+#check dof and body pos
 ACCEPT_EULA=Y uv run python scripts/inspect_usd_robot_structure.py \
   bfm/data/robots/roban_s22/biped_s17.usd \
   --fix-extra-articulation-roots \
@@ -81,13 +63,35 @@ CUDA_VISIBLE_DEVICES=3 ACCEPT_EULA=Y .venv/bin/python -m bfm.train_roban_manager
   --settings.wandb-group bfmzero-roban-manager-slim-dr \
   --settings.use-wandb \
   --settings.enable-domain-randomization
+
+CUDA_VISIBLE_DEVICES=2 ACCEPT_EULA=Y .venv/bin/python -m bfm.train_roban_manager_standalone \
+  --settings.device cuda:0 \
+  --settings.agent-device cuda \
+  --settings.buffer-device cuda \
+  --settings.work-dir results/bfmzero-roban-manager-somalafan1-regcoeff0.02 \
+  --settings.motion-file bfm/data/named_roban_lafan_10s \
+  --settings.wandb-name bfmzero-roban-manager-slim-dr-physgpu3 \
+  --settings.wandb-group bfmzero-roban-manager-slim-dr \
+  --settings.use-wandb \
+  --settings.enable-domain-randomization
+
+CUDA_VISIBLE_DEVICES=1 ACCEPT_EULA=Y .venv/bin/python -m bfm.train_roban_manager_standalone \
+  --settings.device cuda:0 \
+  --settings.agent-device cuda \
+  --settings.buffer-device cuda \
+  --settings.work-dir results/bfmzero-roban-manager-somalafan1-lrD1e-6 \
+  --settings.motion-file bfm/data/named_roban_lafan_10s \
+  --settings.wandb-name bfmzero-roban-manager-slim-dr-physgpu3 \
+  --settings.wandb-group bfmzero-roban-manager-slim-dr \
+  --settings.use-wandb \
+  --settings.enable-domain-randomization
 ```
 
 
 ### tracking inference
 ```bash
 LOGURU_LEVEL=WARNING CUDA_VISIBLE_DEVICES=0 ACCEPT_EULA=Y .venv/bin/python -m bfm.tracking_inference_manager \
-  --model-folder results/bfmzero-roban-manager-somalafan1 \
+  --model-folder results/bfmzero-roban-manager-somalafan1-regcoeff0.002 \
   --robot-config roban/roban_21dof \
   --motion-list 0 \
   --steps 500 \
@@ -110,5 +114,6 @@ LOGURU_LEVEL=WARNING CUDA_VISIBLE_DEVICES=0 ACCEPT_EULA=Y .venv/bin/python -m bf
   --base-ang-vel-obs-scale 0.25 \
   --policy-runtime torch \
   --print-rollout-steps 3 \
+  --full-repo-warmup-step \
   --no-headless
 ```

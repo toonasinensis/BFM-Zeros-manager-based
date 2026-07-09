@@ -241,18 +241,18 @@ def build_bfmzero_aux_agent_config(*, batch_size: int, compile_model: bool, agen
             rollout_expert_trajectories=True,
             rollout_expert_trajectories_length=250,
             rollout_expert_trajectories_percentage=0.5,
-            lr_discriminator=1e-05,
+            lr_discriminator=1e-06,     #1e-05
             lr_critic=0.0003,
             critic_target_tau=0.005,
             critic_pessimism_penalty=0.5,
-            reg_coeff=0.05,
+            reg_coeff=0.05,    #0.05 0.02 0.1
             scale_reg=True,
             expert_asm_ratio=0.6,
             relabel_ratio=0.8,
             grad_penalty_discriminator=10.0,
             weight_decay_discriminator=0.0,
-            lr_aux_critic=0.0003,
-            reg_coeff_aux=0.02,
+            lr_aux_critic=0.0003,   #
+            reg_coeff_aux=0.02,  #
             aux_critic_pessimism_penalty=0.5,
         ),
         aux_rewards=[
