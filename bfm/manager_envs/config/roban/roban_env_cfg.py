@@ -74,8 +74,8 @@ def _roban_spawn_cfg(spec: BFMZeroRobanSpec):
     )
     articulation_props = sim_utils.ArticulationRootPropertiesCfg(
         enabled_self_collisions=True,
-        solver_position_iteration_count=4,
-        solver_velocity_iteration_count=0,
+        solver_position_iteration_count=8,
+        solver_velocity_iteration_count=4,
     )
     if not hasattr(sim_utils, "UrdfFileCfg"):
         raise RuntimeError("This IsaacLab install does not expose sim_utils.UrdfFileCfg.")
@@ -86,7 +86,7 @@ def _roban_spawn_cfg(spec: BFMZeroRobanSpec):
         "articulation_props": articulation_props,
         "fix_base": False,
         "merge_fixed_joints": False,
-        "replace_cylinders_with_capsules": True,
+        "replace_cylinders_with_capsules": False,
         "joint_drive": _make_urdf_joint_drive_cfg(),
     }
     urdf_signature = inspect.signature(sim_utils.UrdfFileCfg)

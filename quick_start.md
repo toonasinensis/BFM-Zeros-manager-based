@@ -75,9 +75,9 @@ CUDA_VISIBLE_DEVICES=3 ACCEPT_EULA=Y .venv/bin/python -m bfm.train_roban_manager
   --settings.device cuda:0 \
   --settings.agent-device cuda \
   --settings.buffer-device cuda \
-  --settings.work-dir results/bfmzero-roban-manager-somalafan1 \
+  --settings.work-dir results/bfmzero-roban-manager-dofvel \
   --settings.motion-file bfm/data/named_roban_lafan_10s \
-  --settings.wandb-name bfmzero-roban-manager-slim-dr-physgpu3 \
+  --settings.wandb-name bfmzero-roban-manager-dofvel \
   --settings.wandb-group bfmzero-roban-manager-slim-dr \
   --settings.use-wandb \
   --settings.enable-domain-randomization
