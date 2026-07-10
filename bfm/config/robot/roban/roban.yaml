@@ -10,9 +10,23 @@ robot:
   ankle_roll_dof_names: ["leg_l6_joint", "leg_r6_joint"]
   penalize_contacts_on: ["base", "zarm", "leg"]
 
-  dof_names: [] #自动推导
+  dof_names: [
+    "leg_l1_joint", "leg_l2_joint", "leg_l3_joint", "leg_l4_joint", "leg_l5_joint", "leg_l6_joint",
+    "leg_r1_joint", "leg_r2_joint", "leg_r3_joint", "leg_r4_joint", "leg_r5_joint", "leg_r6_joint",
+    "waist_yaw_joint",
+    "zarm_l1_joint", "zarm_l2_joint", "zarm_l3_joint", "zarm_l4_joint",
+    "zarm_r1_joint", "zarm_r2_joint", "zarm_r3_joint", "zarm_r4_joint",
+  ]
 
-  body_names: [] #自动推导
+  body_names: [
+    "base_link",
+    "leg_l1_link", "leg_l2_link", "leg_l3_link", "leg_l4_link", "leg_l5_link", "leg_l6_link",
+    "leg_r1_link", "leg_r2_link", "leg_r3_link", "leg_r4_link", "leg_r5_link", "leg_r6_link",
+    "waist_yaw_link",
+    "zarm_l1_link", "zarm_l2_link", "zarm_l3_link", "zarm_l4_link",
+    "zarm_r1_link", "zarm_r2_link", "zarm_r3_link", "zarm_r4_link",
+    "zhead_1_link", "zhead_2_link",
+  ]
 
   dof_vel_limit_list: [] #自动推导
   dof_effort_limit_list: [] #自动推导 
@@ -32,30 +46,30 @@ robot:
   control:
     stiffness:
       waist_yaw_joint: 40.1792
-      leg_[l,r]1_joint: 90.1792
-      leg_[l,r]2_joint: 150.0984
-      leg_[l,r]3_joint: 40.1792
-      leg_[l,r]4_joint: 150.0984
-      leg_[l,r]5_joint: 34.2506
-      leg_[l,r]6_joint: 34.2506
-      zarm_[l,r]1_joint: 14.2506
-      zarm_[l,r]2_joint: 14.2506
-      zarm_[l,r]3_joint: 14.2506
-      zarm_[l,r]4_joint: 14.2506
-      zhead_[1,2]_joint: 14.2506
+      leg_[lr]1_joint: 90.1792
+      leg_[lr]2_joint: 150.0984
+      leg_[lr]3_joint: 40.1792
+      leg_[lr]4_joint: 150.0984
+      leg_[lr]5_joint: 34.2506
+      leg_[lr]6_joint: 34.2506
+      zarm_[lr]1_joint: 14.2506
+      zarm_[lr]2_joint: 14.2506
+      zarm_[lr]3_joint: 14.2506
+      zarm_[lr]4_joint: 14.2506
+      zhead_[12]_joint: 14.2506
     damping:
       waist_yaw_joint: 3.5579
-      leg_[l,r]1_joint: 3.5579
-      leg_[l,r]2_joint: 8.3088
-      leg_[l,r]3_joint: 3.5579
-      leg_[l,r]4_joint: 8.3088
-      leg_[l,r]5_joint: 2.9072
-      leg_[l,r]6_joint: 2.9072
-      zarm_[l,r]1_joint: 1.9072
-      zarm_[l,r]2_joint: 1.9072
-      zarm_[l,r]3_joint: 1.9072
-      zarm_[l,r]4_joint: 1.9072
-      zhead_[1,2]_joint: 1.9072
+      leg_[lr]1_joint: 3.5579
+      leg_[lr]2_joint: 8.3088
+      leg_[lr]3_joint: 3.5579
+      leg_[lr]4_joint: 8.3088
+      leg_[lr]5_joint: 2.9072
+      leg_[lr]6_joint: 2.9072
+      zarm_[lr]1_joint: 1.9072
+      zarm_[lr]2_joint: 1.9072
+      zarm_[lr]3_joint: 1.9072
+      zarm_[lr]4_joint: 1.9072
+      zhead_[12]_joint: 1.9072
     action_scale: 0.25
     action_clip_value: 5.0
     action_rescale: true
@@ -68,5 +82,5 @@ robot:
   motion:
     asset:  #允许支持urdf
       assetRoot: "bfm/data/robots/roban_s22/"
-      assetFileName: "xml/biped_s17.xml"
+      assetFileName: "xml/scene.xml"
       urdfFileName: "urdf/biped_s17_hands.urdf"

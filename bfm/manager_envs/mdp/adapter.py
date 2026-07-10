@@ -20,30 +20,16 @@ from .rewards import (
 from .spec import (
     BFMZERO_BASE_ANG_VEL_OBS_SCALE,
     BFMZERO_DEFAULT_MOTION_FILE,
+    BFMZERO_DEFAULT_ROBOT_CONFIG,
     BFMZERO_HISTORY_CONFIG,
     BFMZERO_HISTORY_ORDER,
     assert_model_matches_bfmzero_contract,
-    BFMZeroRobotSpec,
     resolve_repo_path,
 )
 
 
 def _default_robot_config() -> str:
-    from bfm.manager_envs.config.g1.g1_spec import BFMZERO_ROBOT_CONFIG
-
-    return BFMZERO_ROBOT_CONFIG
-
-
-def _default_load_robot_spec(robot_config: str) -> BFMZeroRobotSpec:
-    from bfm.manager_envs.config.g1.g1_spec import load_bfmzero_g1_spec
-
-    return load_bfmzero_g1_spec(robot_config)
-
-
-def _default_assert_robot_spec_consistent(spec: BFMZeroRobotSpec) -> None:
-    from bfm.manager_envs.config.g1.g1_spec import assert_bfmzero_spec_consistent
-
-    assert_bfmzero_spec_consistent(spec)
+    return BFMZERO_DEFAULT_ROBOT_CONFIG
 
 
 def _default_build_manager_env(
@@ -60,7 +46,10 @@ def _default_build_manager_env(
     enable_domain_randomization: bool,
     render_mode: str | None,
 ):
-    from bfm.manager_envs.config.g1.g1_env_cfg import build_bfmzero_manager_env
+    if str(robot_config).startswith("roban/"):
+        from bfm.manager_envs.config.roban.roban_env_cfg import build_bfmzero_manager_env
+    else:
+        from bfm.manager_envs.config.g1.g1_env_cfg import build_bfmzero_manager_env
 
     return build_bfmzero_manager_env(
         num_envs=num_envs,
@@ -78,14 +67,14 @@ def _default_build_manager_env(
 
 
 class BFMZeroHistory:
-    def __init__(self, num_envs: int, device: torch.device | str):
+    def __init__(self, num_envs: int, device: torch.device | str, *, num_actions: int = 29):
         self.num_envs = int(num_envs)
         self.device = torch.device(device)
         self.dims = {
-            "actions": 29,
+            "actions": int(num_actions),
             "base_ang_vel": 3,
-            "dof_pos": 29,
-            "dof_vel": 29,
+            "dof_pos": int(num_actions),
+            "dof_vel": int(num_actions),
             "projected_gravity": 3,
         }
         self.history = {
@@ -133,8 +122,6 @@ class BFMZeroManagerBuildConfig:
     enable_domain_randomization: bool = False
     render_mode: str | None = None
     build_env: Callable[..., Any] = _default_build_manager_env
-    load_robot_spec: Callable[[str], BFMZeroRobotSpec] = _default_load_robot_spec
-    assert_spec_consistent: Callable[[BFMZeroRobotSpec], None] = _default_assert_robot_spec_consistent
     base_ang_vel_obs_scale: float | None = None
 
     def resolved_robot_config(self) -> str:
@@ -148,36 +135,34 @@ class BFMZeroManagerVectorEnvAdapter:
         self,
         env,
         *,
-        spec: BFMZeroRobotSpec | None = None,
-        load_robot_spec: Callable[[str], BFMZeroRobotSpec] = _default_load_robot_spec,
-        assert_spec_consistent: Callable[[BFMZeroRobotSpec], None] = _default_assert_robot_spec_consistent,
         base_ang_vel_obs_scale: float | None = None,
     ):
         self.env = env
         self.unwrapped = env.unwrapped if hasattr(env, "unwrapped") else env
-        self.spec = spec or load_robot_spec(_default_robot_config())
-        assert_spec_consistent(self.spec)
+        self.robot = self.unwrapped.scene["robot"]
+        self.motion_command: BFMZeroMotionCommand = self.unwrapped.command_manager.get_term("motion")
+        self.robot_runtime = self.motion_command.robot_runtime
         self.base_ang_vel_obs_scale = (
             float(base_ang_vel_obs_scale)
             if base_ang_vel_obs_scale is not None
-            else float(getattr(self.spec, "base_ang_vel_obs_scale", BFMZERO_BASE_ANG_VEL_OBS_SCALE))
+            else float(getattr(self.robot_runtime, "base_ang_vel_obs_scale", BFMZERO_BASE_ANG_VEL_OBS_SCALE))
         )
-        self.robot = self.unwrapped.scene["robot"]
-        self.motion_command: BFMZeroMotionCommand = self.unwrapped.command_manager.get_term("motion")
         self.num_envs = int(self.unwrapped.num_envs)
         self.device = torch.device(self.unwrapped.device)
         self.joint_indexes = torch.tensor(
-            self.robot.find_joints(list(self.spec.dof_names), preserve_order=True)[0],
+            self.robot.find_joints(list(self.robot_runtime.dof_names), preserve_order=True)[0],
             dtype=torch.long,
             device=self.device,
         )
         self.body_indexes = torch.tensor(
-            self.robot.find_bodies(list(self.spec.body_names), preserve_order=True)[0],
+            self.robot.find_bodies(list(self.robot_runtime.body_names), preserve_order=True)[0],
             dtype=torch.long,
             device=self.device,
         )
-        self.history = BFMZeroHistory(self.num_envs, self.device)
-        self.last_action = torch.zeros(self.num_envs, self.spec.num_actions, dtype=torch.float32, device=self.device)
+        self.num_robot_actions = len(self.robot_runtime.dof_names)
+        self.default_joint_pos = self.motion_command.provider.default_joint_pos.detach().clone()
+        self.history = BFMZeroHistory(self.num_envs, self.device, num_actions=self.num_robot_actions)
+        self.last_action = torch.zeros(self.num_envs, self.num_robot_actions, dtype=torch.float32, device=self.device)
         self.unwrapped.bfmzero_last_action_obs = self.last_action.clone()
         self.aux_reward_names = tuple(name for name in BFMZERO_RAW_AUX_REWARD_NAMES if name in self._reward_term_names())
 
@@ -186,8 +171,6 @@ class BFMZeroManagerVectorEnvAdapter:
         cfg = cfg or BFMZeroManagerBuildConfig()
         motion_file = resolve_repo_path(cfg.motion_file)
         robot_config = cfg.resolved_robot_config()
-        spec = cfg.load_robot_spec(robot_config)
-        cfg.assert_spec_consistent(spec)
         env = cfg.build_env(
             num_envs=cfg.num_envs,
             device=cfg.device,
@@ -203,9 +186,6 @@ class BFMZeroManagerVectorEnvAdapter:
         )
         return cls(
             env,
-            spec=spec,
-            load_robot_spec=cfg.load_robot_spec,
-            assert_spec_consistent=cfg.assert_spec_consistent,
             base_ang_vel_obs_scale=cfg.base_ang_vel_obs_scale,
         )
 
@@ -215,7 +195,7 @@ class BFMZeroManagerVectorEnvAdapter:
 
     @property
     def num_actions(self) -> int:
-        return self.spec.num_actions
+        return self.num_robot_actions
 
     
     def set_is_evaluating(self, *args, **kwargs) -> None:
@@ -229,16 +209,16 @@ class BFMZeroManagerVectorEnvAdapter:
         return tuple(getattr(self.unwrapped.reward_manager, "_term_names", ()))
 
     def assert_checkpoint_contract(self, model: Any, obs: dict[str, torch.Tensor] | None = None) -> None:
-        assert_model_matches_bfmzero_contract(model, obs)
+        assert_model_matches_bfmzero_contract(model, obs, expected_action_dim=self.num_actions)
 
     def _processed_action_obs(self, action: torch.Tensor | None = None) -> torch.Tensor:
         if action is None:
             return self.last_action
         action = action.to(device=self.device, dtype=torch.float32)
-        if action.shape != (self.num_envs, self.spec.num_actions):
-            raise AssertionError(f"Action shape mismatch: {tuple(action.shape)} != {(self.num_envs, self.spec.num_actions)}")
-        processed = action * self.spec.action_obs_scale
-        processed = torch.clamp(processed, -self.spec.action_clip_value, self.spec.action_clip_value)
+        if action.shape != (self.num_envs, self.num_robot_actions):
+            raise AssertionError(f"Action shape mismatch: {tuple(action.shape)} != {(self.num_envs, self.num_robot_actions)}")
+        processed = action * self.robot_runtime.action_obs_scale
+        processed = torch.clamp(processed, -self.robot_runtime.action_clip_value, self.robot_runtime.action_clip_value)
         return processed
 
     def _compute_terms(self, processed_action: torch.Tensor | None = None) -> dict[str, torch.Tensor]:

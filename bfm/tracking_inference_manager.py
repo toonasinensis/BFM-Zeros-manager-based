@@ -15,10 +15,10 @@ from torch.utils._pytree import tree_map
 from bfm.agents.fb.model import FBModel
 from bfm.agents.fb_cpr.model import FBcprModel
 from bfm.agents.fb_cpr_aux.model import FBcprAuxModel
-from bfm.manager_envs.config.g1.g1_spec import (
+from bfm.manager_envs.mdp.spec import (
     BFMZERO_BASE_ANG_VEL_OBS_SCALE,
     BFMZERO_DEFAULT_MOTION_FILE,
-    BFMZERO_ROBOT_CONFIG,
+    BFMZERO_DEFAULT_ROBOT_CONFIG,
     assert_model_matches_bfmzero_contract,
     resolve_repo_path,
 )
@@ -63,7 +63,7 @@ def _resolve_robot_config(model_folder: Path, robot_config: str | None) -> str:
         configured = config.get("env", {}).get("robot_config")
         if configured:
             return str(configured)
-    return BFMZERO_ROBOT_CONFIG
+    return BFMZERO_DEFAULT_ROBOT_CONFIG
 
 
 def _resolve_base_ang_vel_obs_scale(model_folder: Path, base_ang_vel_obs_scale: float | None) -> float:
@@ -141,6 +141,7 @@ def main(
     base_ang_vel_obs_scale: float | None = None,
     save_mp4: bool = False,
     output_dir: Path | None = None,
+    start_frame: int = 0,
 ):
     model_folder = Path(model_folder)
     checkpoint = _resolve_checkpoint(model_folder, checkpoint_dir)
@@ -185,24 +186,28 @@ def main(
     )
 
     try:
-        assert_model_matches_bfmzero_contract(model)
+        assert_model_matches_bfmzero_contract(model, expected_action_dim=adapter.num_actions)
         print(f"Manager inference robot_config={resolved_robot_config}", flush=True)
         all_metrics = {}
         for motion_id in motion_list:
             print(f"Preparing manager inference motion={motion_id}", flush=True)
             backward_obs, ref_dict = adapter.get_backward_observation(int(motion_id))
-            z = _tracking_z(model, tree_map(lambda x: x[1:].to(device), backward_obs))
+            start_frame = max(0, int(start_frame))
+            z = _tracking_z(model, tree_map(lambda x: x[1:].to(device), backward_obs))[start_frame:]
             joblib.dump(z.detach().cpu().numpy(), output_dir / f"zs_{motion_id}.pkl")
 
-            observation, reset_info = adapter.reset_to_motion(int(motion_id), frame_id=0)
+            observation, reset_info = adapter.reset_to_motion(int(motion_id), frame_id=start_frame)
             adapter.assert_checkpoint_contract(model, observation)
             _assert_finite_obs(observation, context=f"reset motion={motion_id}")
             adapter_obs_shapes = {key: list(value.shape[1:]) for key, value in observation.items()}
             print(f"Adapter checkpoint obs shapes motion={motion_id}: {adapter_obs_shapes}", flush=True)
 
-            reset_joint_error = torch.max(torch.abs(reset_info["joint_pos_abs"] - ref_dict["dof_pos"][0:1])).detach()
+            reset_joint_error = torch.max(
+                torch.abs(reset_info["joint_pos_abs"] - ref_dict["dof_pos"][start_frame : start_frame + 1])
+            ).detach()
             metrics = {
                 "motion_id": int(motion_id),
+                "start_frame": int(start_frame),
                 "requested_steps": int(steps),
                 "z_steps": int(z.shape[0]),
                 "adapter_obs_shapes": adapter_obs_shapes,
@@ -247,7 +252,7 @@ def main(
                         raise FloatingPointError(f"Non-finite action at step {step}.")
                     metrics["action_abs_max"] = max(metrics["action_abs_max"], _float(action.abs().max()))
                     observation, reward, terminated, truncated, extras = adapter.step(action)
-                    target_idx = min(step + 1, ref_dict["dof_pos"].shape[0] - 1)
+                    target_idx = min(start_frame + step + 1, ref_dict["dof_pos"].shape[0] - 1)
                     joint_error = torch.mean(torch.abs(extras["joint_pos_abs"] - ref_dict["dof_pos"][target_idx : target_idx + 1]))
                     metrics["joint_abs_error_mean"].append(_float(joint_error))
                     command_metrics = adapter.motion_command.metrics

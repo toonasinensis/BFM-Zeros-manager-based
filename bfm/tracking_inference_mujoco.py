@@ -21,12 +21,13 @@ import bfm
 from bfm.agents.fb.model import FBModel
 from bfm.agents.fb_cpr.model import FBcprModel
 from bfm.agents.fb_cpr_aux.model import FBcprAuxModel
-from bfm.manager_envs.config.g1.g1_spec import (
+from bfm.manager_envs.mdp.robot_runtime import BFMZeroRobotRuntimeCfg
+from bfm.manager_envs.mdp.spec import (
     BFMZERO_BASE_ANG_VEL_OBS_SCALE,
     BFMZERO_DEFAULT_MOTION_FILE,
-    BFMZERO_ROBOT_CONFIG,
-    BFMZeroG1Spec,
-    load_bfmzero_g1_spec,
+    BFMZERO_DEFAULT_ROBOT_CONFIG,
+    BFMZeroRobotSpec,
+    load_bfmzero_robot_spec,
     resolve_repo_path,
 )
 from bfm.manager_envs.mdp.motion_provider import BFMZeroMotionProvider
@@ -51,22 +52,31 @@ class _ActorONNXWrapper(nn.Module):
         self.model = model
         self.z_dim = int(z_dim)
         self.history = bool(history)
+        normalizers = model._obs_normalizer._normalizers
+        self.state_dim = int(normalizers["state"]._normalizer.running_mean.numel())
+        self.last_action_dim = int(normalizers["last_action"]._normalizer.running_mean.numel())
+        self.history_actor_dim = (
+            int(normalizers["history_actor"]._normalizer.running_mean.numel())
+            if self.history and "history_actor" in normalizers
+            else 0
+        )
 
     def forward(self, actor_obs):
         obs_part, z = actor_obs[:, : -self.z_dim], actor_obs[:, -self.z_dim :]
-        state_end = 64
-        action_end = state_end + 29
+        state_end = self.state_dim
+        action_end = state_end + self.last_action_dim
         obs = {
             "state": obs_part[:, :state_end],
             "last_action": obs_part[:, state_end:action_end],
         }
         if self.history:
-            obs["history_actor"] = obs_part[:, action_end:]
+            history_end = action_end + self.history_actor_dim
+            obs["history_actor"] = obs_part[:, action_end:history_end]
         return self.model.act(obs, z)
 
 
 class BFMZeroHistory:
-    def __init__(self, num_envs: int, device: torch.device | str):
+    def __init__(self, num_envs: int, device: torch.device | str, *, num_actions: int = 29):
         self.num_envs = int(num_envs)
         self.device = torch.device(device)
         self.config = {
@@ -78,10 +88,10 @@ class BFMZeroHistory:
         }
         self.order = tuple(sorted(self.config))
         self.dims = {
-            "actions": 29,
+            "actions": int(num_actions),
             "base_ang_vel": 3,
-            "dof_pos": 29,
-            "dof_vel": 29,
+            "dof_pos": int(num_actions),
+            "dof_vel": int(num_actions),
             "projected_gravity": 3,
         }
         self.history = {
@@ -113,7 +123,7 @@ class LightweightG1MujocoEnv:
     def __init__(
         self,
         *,
-        spec: BFMZeroG1Spec,
+        spec: BFMZeroRobotSpec,
         device: str = "cpu",
         headless: bool = True,
         show_reference: bool = True,
@@ -121,6 +131,8 @@ class LightweightG1MujocoEnv:
         physics_fps: float = 200.0,
         control_decimation: int = 4,
         base_ang_vel_obs_scale: float = BFMZERO_BASE_ANG_VEL_OBS_SCALE,
+        center_root_xy: bool = True,
+        zero_root_velocity_on_reset: bool = True,
     ):
         self.spec = spec
         self.device = torch.device(device)
@@ -131,8 +143,11 @@ class LightweightG1MujocoEnv:
         self.viewer = None
         self.show_reference = bool(show_reference)
         self.base_ang_vel_obs_scale = float(base_ang_vel_obs_scale)
+        self.center_root_xy = bool(center_root_xy)
+        self.zero_root_velocity_on_reset = bool(zero_root_velocity_on_reset)
         self.reference_marker_pos: np.ndarray | None = None
         self.reference_marker_size = 0.035
+        self.reference_xy_offset = np.zeros(2, dtype=np.float64)
 
         self.dt = float(self.model.opt.timestep)
         self.decimation = max(1, int(control_decimation))
@@ -148,8 +163,11 @@ class LightweightG1MujocoEnv:
         ).reshape(1, -1)
         self.torque_limits = self.effort_limits.clone()
         self.last_action = torch.zeros(1, spec.num_actions, dtype=torch.float32, device=self.device)
-        self.history = BFMZeroHistory(1, self.device)
+        self.history = BFMZeroHistory(1, self.device, num_actions=spec.num_actions)
         self.body_ids: np.ndarray | None = None
+        self.joint_qpos_adr: np.ndarray | None = None
+        self.joint_qvel_adr: np.ndarray | None = None
+        self.ctrl_ids: np.ndarray | None = None
         self.ctrl_offset = 0
         self.last_step_debug: dict[str, np.ndarray] = {}
 
@@ -158,10 +176,13 @@ class LightweightG1MujocoEnv:
             self.viewer = mujoco.viewer.launch_passive(self.model, self.data)
 
     @staticmethod
-    def _default_mujoco_xml(spec: BFMZeroG1Spec) -> Path:
+    def _default_mujoco_xml(spec: BFMZeroRobotSpec) -> Path:
         full_repo_matching_xml = spec.bfm_dir / "data" / "robots" / "g1" / "scene_29dof_freebase_mujoco.xml"
-        if full_repo_matching_xml.is_file():
+        if spec.config_name.startswith("g1/") and full_repo_matching_xml.is_file():
             return full_repo_matching_xml
+        sibling_scene_xml = spec.mjcf_path.with_name("scene.xml")
+        if sibling_scene_xml.is_file():
+            return sibling_scene_xml
         return spec.mjcf_path
 
     def close(self) -> None:
@@ -170,31 +191,49 @@ class LightweightG1MujocoEnv:
             self.viewer = None
 
     def _assert_order_contract(self) -> None:
-        joint_names = tuple(mujoco.mj_id2name(self.model, mujoco.mjtObj.mjOBJ_JOINT, i) for i in range(1, self.model.njnt))
-        all_body_names = tuple(mujoco.mj_id2name(self.model, mujoco.mjtObj.mjOBJ_BODY, i) for i in range(1, self.model.nbody))
-        body_ids = []
-        body_names = []
-        for body_id, body_name in enumerate(all_body_names, start=1):
-            if "hand" in body_name:
-                continue
-            body_ids.append(body_id)
-            body_names.append(body_name)
-        body_names = tuple(body_names)
-        if joint_names != self.spec.dof_names:
-            raise AssertionError(f"MuJoCo joint order mismatch: {joint_names} != {self.spec.dof_names}")
-        if body_names != self.spec.body_names:
-            raise AssertionError(f"MuJoCo body order mismatch: {body_names} != {self.spec.body_names}")
-        self.body_ids = np.asarray(body_ids, dtype=np.int32)
-        self.ctrl_offset = int(self.model.nu - self.spec.num_actions)
-        if self.ctrl_offset < 0:
-            raise AssertionError(f"MuJoCo model has only {self.model.nu} actuators for {self.spec.num_actions} actions.")
-        actuator_joint_names = []
-        for actuator_id in range(self.ctrl_offset, self.model.nu):
+        joint_name_to_id = {
+            mujoco.mj_id2name(self.model, mujoco.mjtObj.mjOBJ_JOINT, joint_id): joint_id
+            for joint_id in range(1, self.model.njnt)
+        }
+        missing_joints = [name for name in self.spec.dof_names if name not in joint_name_to_id]
+        if missing_joints:
+            raise AssertionError(f"MuJoCo model is missing configured joints: {missing_joints}")
+        joint_ids = [joint_name_to_id[name] for name in self.spec.dof_names]
+        self.joint_qpos_adr = np.asarray([int(self.model.jnt_qposadr[joint_id]) for joint_id in joint_ids], dtype=np.int32)
+        self.joint_qvel_adr = np.asarray([int(self.model.jnt_dofadr[joint_id]) for joint_id in joint_ids], dtype=np.int32)
+
+        body_name_to_id = {}
+        for body_id in range(1, self.model.nbody):
+            body_name = mujoco.mj_id2name(self.model, mujoco.mjtObj.mjOBJ_BODY, body_id)
+            if body_name is not None:
+                body_name_to_id[body_name] = body_id
+        missing_bodies = [name for name in self.spec.body_names if name not in body_name_to_id]
+        if missing_bodies:
+            raise AssertionError(f"MuJoCo model is missing configured bodies: {missing_bodies}")
+        self.body_ids = np.asarray([body_name_to_id[name] for name in self.spec.body_names], dtype=np.int32)
+
+        actuator_name_to_id: dict[str, int] = {}
+        for actuator_id in range(self.model.nu):
             joint_id = int(self.model.actuator_trnid[actuator_id, 0])
-            actuator_joint_names.append(mujoco.mj_id2name(self.model, mujoco.mjtObj.mjOBJ_JOINT, joint_id))
-        actuator_joint_names = tuple(actuator_joint_names)
-        if actuator_joint_names != self.spec.dof_names:
-            raise AssertionError(f"MuJoCo actuator joint order mismatch: {actuator_joint_names} != {self.spec.dof_names}")
+            joint_name = mujoco.mj_id2name(self.model, mujoco.mjtObj.mjOBJ_JOINT, joint_id)
+            if joint_name in actuator_name_to_id:
+                raise AssertionError(f"Multiple actuators drive configured joint {joint_name!r}; unsupported for slim inference.")
+            actuator_name_to_id[joint_name] = actuator_id
+        missing_actuators = [name for name in self.spec.dof_names if name not in actuator_name_to_id]
+        if missing_actuators:
+            raise AssertionError(f"MuJoCo model is missing actuators for configured joints: {missing_actuators}")
+        self.ctrl_ids = np.asarray([actuator_name_to_id[name] for name in self.spec.dof_names], dtype=np.int32)
+        self.ctrl_offset = int(self.ctrl_ids.min()) if self.ctrl_ids.size > 0 else 0
+
+    def _joint_pos_tensor(self) -> torch.Tensor:
+        if self.joint_qpos_adr is None:
+            raise RuntimeError("MuJoCo joint qpos addresses were not initialized.")
+        return torch.tensor(self.data.qpos[self.joint_qpos_adr], dtype=torch.float32, device=self.device).reshape(1, -1)
+
+    def _joint_vel_tensor(self) -> torch.Tensor:
+        if self.joint_qvel_adr is None:
+            raise RuntimeError("MuJoCo joint qvel addresses were not initialized.")
+        return torch.tensor(self.data.qvel[self.joint_qvel_adr], dtype=torch.float32, device=self.device).reshape(1, -1)
 
     def reset_to_reference(self, ref_dict: dict[str, torch.Tensor], frame_id: int = 0) -> dict[str, torch.Tensor]:
         frame_id = int(frame_id)
@@ -207,12 +246,26 @@ class LightweightG1MujocoEnv:
         root_ang_vel = quat_rotate_inverse(root_quat_xyzw_t, root_ang_vel_world, w_last=True).detach().cpu().numpy().reshape(3)
         dof_vel = ref_dict["ref_dof_vel"][frame_id].detach().cpu().numpy()
 
+        if self.center_root_xy:
+            self.reference_xy_offset = root_pos[:2].astype(np.float64, copy=True)
+            root_pos = root_pos.copy()
+            root_pos[:2] = 0.0
+        else:
+            self.reference_xy_offset[:] = 0.0
+        if self.zero_root_velocity_on_reset:
+            root_lin_vel = np.zeros(3, dtype=np.float64)
+            root_ang_vel = np.zeros(3, dtype=np.float64)
+
+        mujoco.mj_resetData(self.model, self.data)
         self.data.qpos[:3] = root_pos
         self.data.qpos[3:7] = root_quat_xyzw[[3, 0, 1, 2]]
-        self.data.qpos[7:] = dof_pos
+        if self.joint_qpos_adr is None or self.joint_qvel_adr is None or self.ctrl_ids is None:
+            raise RuntimeError("MuJoCo joint/actuator indexing was not initialized.")
+        self.data.qpos[self.joint_qpos_adr] = dof_pos
         self.data.qvel[:3] = root_lin_vel
         self.data.qvel[3:6] = root_ang_vel
-        self.data.qvel[6:] = dof_vel
+        self.data.qvel[self.joint_qvel_adr] = dof_vel
+        self.data.ctrl[:] = 0.0
         mujoco.mj_forward(self.model, self.data)
 
         self.last_action.zero_()
@@ -237,8 +290,8 @@ class LightweightG1MujocoEnv:
         base_ang_vel = torch.tensor(self.data.qvel[3:6], dtype=torch.float32, device=self.device).reshape(1, 3)
         base_ang_vel = base_ang_vel * self.base_ang_vel_obs_scale
 
-        joint_pos = torch.tensor(self.data.qpos[7:], dtype=torch.float32, device=self.device).reshape(1, -1)
-        joint_vel = torch.tensor(self.data.qvel[6:], dtype=torch.float32, device=self.device).reshape(1, -1)
+        joint_pos = self._joint_pos_tensor()
+        joint_vel = self._joint_vel_tensor()
         dof_pos = joint_pos - self.default_joint_pos
 
         body_pos = torch.tensor(self.data.xpos[self.body_ids], dtype=torch.float32, device=self.device).reshape(1, -1, 3)
@@ -308,11 +361,14 @@ class LightweightG1MujocoEnv:
 
         torque = torch.zeros_like(target_pos)
         for _ in range(self.decimation):
-            qpos = torch.tensor(self.data.qpos[7:], dtype=torch.float32, device=self.device).reshape(1, -1)
-            qvel = torch.tensor(self.data.qvel[6:], dtype=torch.float32, device=self.device).reshape(1, -1)
+            qpos = self._joint_pos_tensor()
+            qvel = self._joint_vel_tensor()
             torque = self.p_gains * (target_pos - qpos) - self.d_gains * qvel
             torque = torch.clamp(torque, -self.torque_limits, self.torque_limits)
-            self.data.ctrl[self.ctrl_offset :] = torque.detach().cpu().numpy().reshape(-1)
+            if self.ctrl_ids is None:
+                raise RuntimeError("MuJoCo actuator indices were not initialized.")
+            self.data.ctrl[:] = 0.0
+            self.data.ctrl[self.ctrl_ids] = torque.detach().cpu().numpy().reshape(-1)
             mujoco.mj_step(self.model, self.data)
 
         obs = self.observation(add_to_history=True)
@@ -337,6 +393,8 @@ class LightweightG1MujocoEnv:
             self.reference_marker_pos = None
             return
         self.reference_marker_pos = np.asarray(positions, dtype=np.float64).reshape(-1, 3)
+        if self.center_root_xy:
+            self.reference_marker_pos[:, :2] -= self.reference_xy_offset
         self.reference_marker_size = float(size)
 
     def _sync_viewer(self) -> None:
@@ -430,7 +488,7 @@ def _resolve_robot_config(model_folder: Path, robot_config: str | None) -> str:
         configured = config.get("env", {}).get("robot_config")
         if configured:
             return str(configured)
-    return BFMZERO_ROBOT_CONFIG
+    return BFMZERO_DEFAULT_ROBOT_CONFIG
 
 
 def _resolve_base_ang_vel_obs_scale(model_folder: Path, base_ang_vel_obs_scale: float | None) -> float:
@@ -498,7 +556,7 @@ def _act_with_onnx(session, observation: dict[str, torch.Tensor], z: torch.Tenso
     return torch.as_tensor(action, dtype=torch.float32, device=device)
 
 
-def _resolve_mujoco_xml(spec: BFMZeroG1Spec, mujoco_xml: Path | None) -> Path | None:
+def _resolve_mujoco_xml(spec: BFMZeroRobotSpec, mujoco_xml: Path | None) -> Path | None:
     if mujoco_xml is None:
         return None
     path = Path(mujoco_xml).expanduser()
@@ -545,6 +603,8 @@ def main(
     real_time_dt: float = 0.02,
     progress_every: int = 50,
     full_repo_warmup_step: bool = True,
+    center_root_xy: bool = True,
+    zero_root_velocity_on_reset: bool = True,
     debug_trace_path: Path | None = None,
     debug_trace_steps: int = 5,
 ) -> None:
@@ -553,15 +613,17 @@ def main(
     motion_file = _resolve_motion_file(model_folder, data_path)
     resolved_robot_config = _resolve_robot_config(model_folder, robot_config)
     resolved_base_ang_vel_obs_scale = _resolve_base_ang_vel_obs_scale(model_folder, base_ang_vel_obs_scale)
-    spec = load_bfmzero_g1_spec(resolved_robot_config)
+    spec = load_bfmzero_robot_spec(resolved_robot_config)
     resolved_mujoco_xml = _resolve_mujoco_xml(spec, mujoco_xml)
     #TODO:
+    robot_runtime = BFMZeroRobotRuntimeCfg.from_spec(spec, base_ang_vel_obs_scale=resolved_base_ang_vel_obs_scale)
     provider = BFMZeroMotionProvider(
+        default_joint_pos=torch.tensor(spec.default_joint_pos, dtype=torch.float32, device=device).reshape(1, -1),
         motion_file=motion_file,
-        spec=spec,
+        robot_runtime=robot_runtime,
         num_envs=1,
         device=device,
-        base_ang_vel_obs_scale=1.0,
+        base_ang_vel_obs_scale=resolved_base_ang_vel_obs_scale,
     )
 
     model = _load_model_from_checkpoint_dir(checkpoint, device=_checkpoint_load_device(device))
@@ -592,8 +654,9 @@ def main(
         headless=headless,
         show_reference=show_reference,
         mujoco_xml=resolved_mujoco_xml,
-        
-        base_ang_vel_obs_scale=0.250,#TODO:
+        base_ang_vel_obs_scale=resolved_base_ang_vel_obs_scale,
+        center_root_xy=center_root_xy,
+        zero_root_velocity_on_reset=zero_root_velocity_on_reset,
     )
     print(
         f"Slim MuJoCo env xml={env.mujoco_xml} physics_dt={env.dt:.6f} control_dt={env.control_dt:.6f} "
@@ -661,7 +724,7 @@ def main(
                 if debug_trace_path is not None and step < int(debug_trace_steps):
                     _append_trace(trace, f"step_{step}", env.last_step_debug)
                     _append_trace(trace, f"step_{step}_obs", observation)
-                joint_pos = torch.tensor(env.data.qpos[7:], dtype=torch.float32, device=device).reshape(1, -1)
+                joint_pos = env._joint_pos_tensor()
                 target_joint = ref_dict["dof_pos"][ref_index : ref_index + 1].to(device)
                 metrics["joint_abs_error_mean"].append(float((joint_pos - target_joint).abs().mean().detach().cpu().item()))
                 metrics["completed_steps"] += 1

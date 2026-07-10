@@ -10,7 +10,7 @@ from loguru import logger
 
 from bfm.utils.torch_utils import slerp
 
-from .spec import BFMZeroRobotSpec
+from .robot_runtime import BFMZeroRobotRuntimeCfg
 
 
 def _as_name_tuple(value: np.ndarray) -> tuple[str, ...]:
@@ -29,7 +29,7 @@ def _name_permutation(actual_names: tuple[str, ...], expected_names: tuple[str, 
 
     missing = [name for name in expected_names if name not in name_to_index]
     if missing:
-        raise ValueError(f"{path}: missing {context} names required by spec: {missing}")
+        raise ValueError(f"{path}: missing {context} names required by robot runtime config: {missing}")
     return np.asarray([name_to_index[name] for name in expected_names], dtype=np.int64)
 
 
@@ -93,8 +93,10 @@ class _NamedNpzMotionSource:
         "body_names",
     )
 
-    def __init__(self, motion_path: Path, spec: BFMZeroRobotSpec, *, motion_fps: int):
-        self.spec = spec
+    def __init__(self, motion_path: Path, robot_runtime: BFMZeroRobotRuntimeCfg, *, motion_fps: int):
+        self.dof_names = tuple(robot_runtime.dof_names)
+        self.observation_body_names = tuple(robot_runtime.observation_body_names)
+        self.motion_body_names = tuple(robot_runtime.motion_body_names)
         self.motion_fps = int(motion_fps)
         files = _npz_files(motion_path)
         self.keys = np.array([path.name for path in files], dtype=object)
@@ -110,14 +112,14 @@ class _NamedNpzMotionSource:
     def _joint_permutation(self, joint_names: tuple[str, ...], path: Path) -> np.ndarray:
         cached = self._joint_permutation_cache.get(joint_names)
         if cached is None:
-            cached = _name_permutation(joint_names, self.spec.dof_names, context="joint", path=path)
+            cached = _name_permutation(joint_names, self.dof_names, context="joint", path=path)
             self._joint_permutation_cache[joint_names] = cached
         return cached
 
     def _body_permutation(self, body_names: tuple[str, ...], path: Path) -> np.ndarray:
         cached = self._body_permutation_cache.get(body_names)
         if cached is None:
-            cached = _name_permutation(body_names, self.spec.observation_body_names, context="body", path=path)
+            cached = _name_permutation(body_names, self.observation_body_names, context="body", path=path)
             self._body_permutation_cache[body_names] = cached
         return cached
 
@@ -195,7 +197,7 @@ class _NamedNpzMotionSource:
         body_lin_vel_t = torch.from_numpy(body_lin_vel)
         body_ang_vel_t = torch.from_numpy(body_ang_vel)
 
-        num_motion_bodies = len(self.spec.motion_body_names)
+        num_motion_bodies = len(self.motion_body_names)
         local_rotation_xyzw = torch.zeros_like(body_quat_t)
         local_rotation_xyzw[..., 3] = 1.0
         return _LoadedMotion(
@@ -229,22 +231,22 @@ class BFMZeroNamedNpzMotionLib:
         self,
         *,
         motion_file: str | Path,
-        spec: BFMZeroRobotSpec,
+        robot_runtime: BFMZeroRobotRuntimeCfg,
         num_envs: int,
         device: str | torch.device,
         step_dt: float = 1 / 50,
         motion_fps: int = 50,
     ):
         self.motion_file = Path(motion_file)
-        self.spec = spec
+        self.robot_runtime = robot_runtime
         self.num_envs = int(num_envs)
         self._device = torch.device(device)
         self._sim_fps = 1 / float(step_dt)
         self.motion_fps = int(motion_fps)
         self.all_motions_loaded = False
         self.has_action = False
-        self.num_joints = len(spec.observation_body_names)
-        self.num_bodies = len(spec.motion_body_names)
+        self.num_joints = len(robot_runtime.observation_body_names)
+        self.num_bodies = len(robot_runtime.motion_body_names)
 
         logger.info(f"Loading minimal named npz BFM-Zero motion data from {self.motion_file} at {self.motion_fps}Hz...")
         self._load_data(self.motion_file)
@@ -257,7 +259,7 @@ class BFMZeroNamedNpzMotionLib:
         self._num_motions = 0
 
     def _load_data(self, motion_file: str | Path) -> None:
-        self._motion_source = _NamedNpzMotionSource(Path(motion_file), self.spec, motion_fps=self.motion_fps)
+        self._motion_source = _NamedNpzMotionSource(Path(motion_file), self.robot_runtime, motion_fps=self.motion_fps)
         self._motion_format = "named_npz_50hz"
         self._motion_data_keys = self._motion_source.keys
         self._motion_data_list = self._motion_source.records

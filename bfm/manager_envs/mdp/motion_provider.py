@@ -8,19 +8,20 @@ import torch
 from bfm.utils.torch_utils import quat_rotate_inverse
 
 from .named_npz_motion_lib import BFMZeroNamedNpzMotionLib
-from .spec import BFMZERO_BASE_ANG_VEL_OBS_SCALE, BFMZERO_DEFAULT_MOTION_FILE, BFMZeroRobotSpec
+from .robot_runtime import BFMZeroRobotRuntimeCfg
+from .spec import BFMZERO_BASE_ANG_VEL_OBS_SCALE, BFMZERO_DEFAULT_MOTION_FILE
 
 
 def _is_named_npz_motion_path(path: Path) -> bool:
     return path.is_dir() or path.suffix == ".npz"
 
 
-def _make_motion_lib(*, motion_file: Path, spec: BFMZeroRobotSpec, num_envs: int, device: torch.device):
+def _make_motion_lib(*, motion_file: Path, robot_runtime: BFMZeroRobotRuntimeCfg, num_envs: int, device: torch.device):
     if _is_named_npz_motion_path(motion_file):
-        return BFMZeroNamedNpzMotionLib(motion_file=motion_file, spec=spec, num_envs=num_envs, device=device)
+        return BFMZeroNamedNpzMotionLib(motion_file=motion_file, robot_runtime=robot_runtime, num_envs=num_envs, device=device)
     from .light_motion_lib import BFMZeroLightMotionLib
 
-    return BFMZeroLightMotionLib(motion_file=motion_file, spec=spec, num_envs=num_envs, device=device)
+    return BFMZeroLightMotionLib(motion_file=motion_file, robot_runtime=robot_runtime, num_envs=num_envs, device=device)
 
 
  
@@ -40,27 +41,33 @@ class BFMZeroMotionProvider:
     def __init__(
         self,
         *,
+        default_joint_pos: torch.Tensor,
         motion_file: str | Path | None = None,
-        spec: BFMZeroRobotSpec | None = None,
+        robot_runtime: BFMZeroRobotRuntimeCfg | None = None,
         num_envs: int = 1,
         device: str | torch.device = "cuda:0",
         base_ang_vel_obs_scale: float | None = None,
     ):
-        if spec is None:
-            raise ValueError("BFMZeroMotionProvider requires a robot spec from the robot config package.")
-        self.spec = spec
+        if robot_runtime is None:
+            raise ValueError("BFMZeroMotionProvider requires a robot runtime config from the manager env cfg.")
+        self.robot_runtime = robot_runtime
         self.motion_file = Path(motion_file or BFMZERO_DEFAULT_MOTION_FILE)
         self.device = torch.device(device)
         self.num_envs = int(num_envs)
-        self.motion_lib = _make_motion_lib(motion_file=self.motion_file, spec=self.spec, num_envs=self.num_envs, device=self.device)
+        self.motion_lib = _make_motion_lib(
+            motion_file=self.motion_file,
+            robot_runtime=self.robot_runtime,
+            num_envs=self.num_envs,
+            device=self.device,
+        )
         self.current_global_motion_id: int | None = None
         self.training_motions_loaded = False
-        self.default_joint_pos = torch.tensor(self.spec.default_joint_pos, dtype=torch.float32, device=self.device).reshape(1, -1)
+        self.default_joint_pos = default_joint_pos.to(device=self.device, dtype=torch.float32).reshape(1, -1)
         self.gravity_vec = torch.tensor([0.0, 0.0, -1.0], dtype=torch.float32, device=self.device).reshape(1, 3)
         self.base_ang_vel_obs_scale = (
             float(base_ang_vel_obs_scale)
             if base_ang_vel_obs_scale is not None
-            else float(getattr(self.spec, "base_ang_vel_obs_scale", BFMZERO_BASE_ANG_VEL_OBS_SCALE))
+            else float(getattr(self.robot_runtime, "base_ang_vel_obs_scale", BFMZERO_BASE_ANG_VEL_OBS_SCALE))
         )
 
     @property

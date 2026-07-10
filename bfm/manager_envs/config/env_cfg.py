@@ -9,6 +9,7 @@ from isaaclab.envs import ManagerBasedRLEnv, ManagerBasedRLEnvCfg
 from isaaclab.managers import EventTermCfg as EventTerm
 from isaaclab.managers import ObservationGroupCfg as ObsGroup
 from isaaclab.managers import ObservationTermCfg as ObsTerm
+from isaaclab.managers import RewardTermCfg as RewTerm
 from isaaclab.managers import SceneEntityCfg
 from isaaclab.managers import TerminationTermCfg as DoneTerm
 from isaaclab.scene import InteractiveSceneCfg
@@ -18,7 +19,9 @@ from isaaclab.utils import configclass
 
 from bfm.manager_envs.mdp import events as bfm_events
 from bfm.manager_envs.mdp import observations as bfm_observations
+from bfm.manager_envs.mdp import rewards as bfm_rewards
 from bfm.manager_envs.mdp.motion_command import BFMZeroMotionCommandCfg
+from bfm.manager_envs.mdp.robot_runtime import BFMZeroRobotRuntimeCfg
 from bfm.manager_envs.mdp.spec import (
     BFMZERO_BASE_ANG_VEL_OBS_SCALE,
     BFMZERO_DEFAULT_MOTION_FILE,
@@ -123,7 +126,56 @@ class BFMZeroObservationsCfg:
 
 @configclass
 class BFMZeroRewardsCfg:
-    pass
+    penalty_torques = RewTerm(
+        func=bfm_rewards.penalty_torques,
+        weight=1.0,
+        params={"asset_cfg": SceneEntityCfg("robot")},
+    )
+    penalty_action_rate = RewTerm(
+        func=bfm_rewards.penalty_action_rate,
+        weight=1.0,
+        params={"action_scale": 1.0, "action_clip_value": 1.0},
+    )
+    limits_dof_pos = RewTerm(
+        func=bfm_rewards.limits_dof_pos,
+        weight=1.0,
+        params={"asset_cfg": SceneEntityCfg("robot")},
+    )
+    limits_torque = RewTerm(
+        func=bfm_rewards.limits_torque,
+        weight=1.0,
+        params={"asset_cfg": SceneEntityCfg("robot"), "soft_torque_limit": 0.95, "effort_limits": ()},
+    )
+    limits_dof_vel = RewTerm(
+        func=bfm_rewards.limits_dof_vel,
+        weight=1.0,
+        params={"asset_cfg": SceneEntityCfg("robot"), "soft_dof_vel_limit": 0.95, "velocity_limits": ()},
+    )
+    penalty_undesired_contact = RewTerm(
+        func=bfm_rewards.penalty_undesired_contact,
+        weight=1.0,
+        params={"sensor_cfg": SceneEntityCfg("contact_forces"), "threshold": 1.0},
+    )
+    penalty_feet_ori = RewTerm(
+        func=bfm_rewards.penalty_feet_ori,
+        weight=1.0,
+        params={"sensor_cfg": SceneEntityCfg("contact_forces"), "asset_cfg": SceneEntityCfg("robot")},
+    )
+    penalty_ankle_roll = RewTerm(
+        func=bfm_rewards.penalty_ankle_roll,
+        weight=1.0,
+        params={"asset_cfg": SceneEntityCfg("robot")},
+    )
+    feet_heading_alignment = RewTerm(
+        func=bfm_rewards.feet_heading_alignment,
+        weight=1.0,
+        params={"asset_cfg": SceneEntityCfg("robot")},
+    )
+    penalty_slippage = RewTerm(
+        func=bfm_rewards.penalty_slippage,
+        weight=1.0,
+        params={"sensor_cfg": SceneEntityCfg("contact_forces"), "asset_cfg": SceneEntityCfg("robot")},
+    )
 
 
 @configclass
@@ -133,11 +185,66 @@ class BFMZeroTerminationsCfg:
 
 @configclass
 class BFMZeroEventCfg:
-    randomize_link_mass: EventTerm | None = None
-    randomize_friction: EventTerm | None = None
-    randomize_base_com: EventTerm | None = None
-    randomize_default_dof_pos: EventTerm | None = None
-    push_robot: EventTerm | None = None
+    randomize_link_mass = EventTerm(
+        func=isaac_mdp.randomize_rigid_body_mass,
+        mode="startup",
+        params={
+            "asset_cfg": SceneEntityCfg("robot"),
+            "mass_distribution_params": (0.95, 1.05),
+            "operation": "scale",
+            "distribution": "uniform",
+            "recompute_inertia": True,
+        },
+    )
+    randomize_friction = EventTerm(
+        func=isaac_mdp.randomize_rigid_body_material,
+        mode="startup",
+        params={
+            "asset_cfg": SceneEntityCfg("robot"),
+            "static_friction_range": (0.5, 1.25),
+            "dynamic_friction_range": (0.5, 1.25),
+            "restitution_range": (0.0, 0.0),
+            "num_buckets": 1024,
+        },
+    )
+    randomize_base_com = EventTerm(
+        func=bfm_events.randomize_body_com,
+        mode="startup",
+        params={
+            "asset_cfg": SceneEntityCfg("robot"),
+            "distribution_params": (
+                (-0.02, -0.02, -0.02),
+                (0.02, 0.02, 0.02),
+            ),
+            "operation": "add",
+            "distribution": "uniform",
+        },
+    )
+    randomize_default_dof_pos = EventTerm(
+        func=bfm_events.randomize_default_joint_pos_offset,
+        mode="reset",
+        params={
+            "asset_cfg": SceneEntityCfg("robot"),
+            "distribution_params": (-0.02, 0.02),
+            "action_term_name": "joint_pos",
+            "apply_during_eval": False,
+        },
+    )
+    push_robot = EventTerm(
+        func=bfm_events.push_by_setting_velocity_if_training,
+        mode="interval",
+        interval_range_s=(1.0, 3.0),
+        params={
+            "asset_cfg": SceneEntityCfg("robot"),
+            "velocity_range": {
+                "x": (-0.5, 0.5),
+                "y": (-0.5, 0.5),
+                "roll": (-0.5, 0.5),
+                "pitch": (-0.5, 0.5),
+                "yaw": (-0.5, 0.5),
+            },
+        },
+    )
 
 
 @configclass
@@ -174,6 +281,7 @@ def apply_bfmzero_spec_to_manager_cfg(cfg: BFMZeroManagerEnvCfg, spec: BFMZeroRo
         cfg.actions.joint_pos.joint_names = list(spec.dof_names)
         cfg.actions.joint_pos.scale = spec.manager_action_scale_by_joint()
     cfg.commands.motion.robot_config = spec.config_name
+    cfg.commands.motion.robot_runtime = BFMZeroRobotRuntimeCfg.from_spec(spec)
     cfg.observations.policy.state.params["base_ang_vel_obs_scale"] = float(
         getattr(spec, "base_ang_vel_obs_scale", BFMZERO_BASE_ANG_VEL_OBS_SCALE)
     )
@@ -267,6 +375,15 @@ def apply_bfmzero_runtime_to_manager_cfg(
     cfg.commands.motion.training_max_num_seqs = training_max_num_seqs
     if base_ang_vel_obs_scale is not None:
         cfg.commands.motion.base_ang_vel_obs_scale = float(base_ang_vel_obs_scale)
+        cfg.commands.motion.robot_runtime = BFMZeroRobotRuntimeCfg(
+            dof_names=tuple(cfg.commands.motion.robot_runtime.dof_names),
+            body_names=tuple(cfg.commands.motion.robot_runtime.body_names),
+            motion_body_names=tuple(cfg.commands.motion.robot_runtime.motion_body_names),
+            action_obs_scale=float(cfg.commands.motion.robot_runtime.action_obs_scale),
+            action_clip_value=float(cfg.commands.motion.robot_runtime.action_clip_value),
+            normalize_action_from=float(cfg.commands.motion.robot_runtime.normalize_action_from),
+            base_ang_vel_obs_scale=float(base_ang_vel_obs_scale),
+        )
         cfg.observations.policy.state.params["base_ang_vel_obs_scale"] = float(base_ang_vel_obs_scale)
     cfg.episode_length_s = float(episode_length_s)
 

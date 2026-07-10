@@ -76,6 +76,19 @@ MUJOCO_GL=glfw PYTHONBREAKPOINT=0 .venv/bin/python \
   --progress-every 200
 ```
 
+ 
+  .venv/bin/python -m bfm.tracking_inference_mujoco \
+  --model-folder /home/thl/wt_wbc/BFM-Zero-ManagerOnly/results/roban-10s-20260624-191147 \
+  --data-path /home/thl/wt_wbc/BFM-Zero-ManagerOnly/bfm/data/roban/npz \
+  --robot-config roban/roban \
+  --device cpu \
+  --no-headless  \
+  --policy-runtime onnx \
+  --motion-list 0 \
+  --steps 50000 \
+  --real-time \
+  --progress-every 200
+
 ## Reward Inference
 
 精简版保留 reward inference 入口：`bfm.reward_inference`。
@@ -95,7 +108,7 @@ MUJOCO_GL=egl PYTHONBREAKPOINT=0 /home/thl/wt_wbc/BFM-Zero/.venv/bin/python \
   --no-export-onnx
 ```
 
- 
+
 
 开窗口观察 reward-z 动作：
 

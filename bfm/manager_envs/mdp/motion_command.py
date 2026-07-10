@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import MISSING
-from typing import TYPE_CHECKING, Callable
+from typing import TYPE_CHECKING
 
 import torch
 from isaaclab.assets import Articulation
@@ -10,7 +10,8 @@ from isaaclab.managers import CommandTerm, CommandTermCfg
 from isaaclab.utils import configclass
 
 from .motion_provider import BFMZeroMotionProvider
-from .spec import BFMZERO_BASE_ANG_VEL_OBS_SCALE, BFMZERO_DEFAULT_MOTION_FILE, BFMZeroRobotSpec
+from .robot_runtime import BFMZeroRobotRuntimeCfg
+from .spec import BFMZERO_BASE_ANG_VEL_OBS_SCALE, BFMZERO_DEFAULT_MOTION_FILE
 from bfm.utils.torch_utils import quat_from_angle_axis, quat_mul, xyzw_to_wxyz
 
 if TYPE_CHECKING:
@@ -22,15 +23,8 @@ class BFMZeroMotionCommand(CommandTerm):
 
     def __init__(self, cfg: "BFMZeroMotionCommandCfg", env: "ManagerBasedRLEnv"):
         super().__init__(cfg, env)
-        self.spec: BFMZeroRobotSpec = cfg.load_robot_spec(cfg.robot_config)
+        self.robot_runtime: BFMZeroRobotRuntimeCfg = cfg.robot_runtime
         self.robot: Articulation = env.scene[cfg.asset_name]
-        self.provider = BFMZeroMotionProvider(
-            motion_file=cfg.motion_file,
-            spec=self.spec,
-            num_envs=self.num_envs,
-            device=self.device,
-            base_ang_vel_obs_scale=cfg.base_ang_vel_obs_scale,
-        )
         self.local_motion_ids = torch.zeros(self.num_envs, dtype=torch.long, device=self.device)
         self.global_motion_ids = torch.full(
             (self.num_envs,),
@@ -40,14 +34,23 @@ class BFMZeroMotionCommand(CommandTerm):
         )
         self.motion_times = torch.zeros(self.num_envs, dtype=torch.float32, device=self.device)
         self.body_indexes = torch.tensor(
-            self.robot.find_bodies(list(self.spec.body_names), preserve_order=True)[0],
+            self.robot.find_bodies(list(self.robot_runtime.body_names), preserve_order=True)[0],
             dtype=torch.long,
             device=self.device,
         )
         self.joint_indexes = torch.tensor(
-            self.robot.find_joints(list(self.spec.dof_names), preserve_order=True)[0],
+            self.robot.find_joints(list(self.robot_runtime.dof_names), preserve_order=True)[0],
             dtype=torch.long,
             device=self.device,
+        )
+        default_joint_pos = self.robot.data.default_joint_pos[:, self.joint_indexes][0:1].detach().clone()
+        self.provider = BFMZeroMotionProvider(
+            motion_file=cfg.motion_file,
+            robot_runtime=self.robot_runtime,
+            default_joint_pos=default_joint_pos,
+            num_envs=self.num_envs,
+            device=self.device,
+            base_ang_vel_obs_scale=cfg.base_ang_vel_obs_scale,
         )
         self.metrics["motion_id"] = torch.zeros(self.num_envs, device=self.device)
         self.metrics["motion_time"] = torch.zeros(self.num_envs, device=self.device)
@@ -180,8 +183,8 @@ class BFMZeroMotionCommand(CommandTerm):
         root_state[:, 7:10] = state["root_vel"]
         root_state[:, 10:13] = state["root_ang_vel"]
 
-        joint_pos = state["dof_pos"][:, : len(self.spec.dof_names)].clone()
-        joint_vel = state["dof_vel"][:, : len(self.spec.dof_names)].clone()
+        joint_pos = state["dof_pos"][:, : len(self.robot_runtime.dof_names)].clone()
+        joint_vel = state["dof_vel"][:, : len(self.robot_runtime.dof_names)].clone()
         self.robot.write_joint_state_to_sim(joint_pos, joint_vel, joint_ids=self.joint_indexes, env_ids=env_ids)
         self.robot.write_root_state_to_sim(root_state, env_ids=env_ids)
 
@@ -221,7 +224,7 @@ class BFMZeroMotionCommand(CommandTerm):
 
     def _update_metrics(self):
         state = self.current_motion_state()
-        target = state["rg_pos_t"][:, : len(self.spec.body_names)]
+        target = state["rg_pos_t"][:, : len(self.robot_runtime.body_names)]
         current = self.robot.data.body_pos_w[:, self.body_indexes] - self._env.scene.env_origins[:, None, :]
         body_pos_error = torch.norm(target - current, dim=-1)
         self.metrics["error_body_pos"] = body_pos_error.mean(dim=-1)
@@ -241,7 +244,7 @@ class BFMZeroMotionCommandCfg(CommandTermCfg):
     asset_name: str = MISSING
     motion_file: str = BFMZERO_DEFAULT_MOTION_FILE
     robot_config: str = MISSING
-    load_robot_spec: Callable[[str], BFMZeroRobotSpec] = MISSING
+    robot_runtime: BFMZeroRobotRuntimeCfg = MISSING
     default_motion_id: int = 0
     reset_robot_state: bool = True
     loop_motion: bool = False

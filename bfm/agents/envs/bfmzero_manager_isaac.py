@@ -10,14 +10,12 @@ from torch.utils._pytree import tree_map
 
 from bfm.agents.base import BaseConfig
 from bfm.agents.buffers.trajectory import TrajectoryDictBuffer
-from bfm.manager_envs.config.g1.g1_spec import (
+from bfm.manager_envs.mdp.spec import (
     BFMZERO_DEFAULT_MOTION_FILE,
     BFMZERO_BASE_ANG_VEL_OBS_SCALE,
     BFMZERO_HISTORY_CONFIG,
     BFMZERO_HISTORY_ORDER,
-    BFMZERO_NO_HEAD_ROBOT_CONFIG,
-    assert_bfmzero_spec_consistent,
-    load_bfmzero_g1_spec,
+    BFMZERO_DEFAULT_ROBOT_CONFIG,
     resolve_repo_path,
 )
 from bfm.manager_envs.mdp.motion_provider import BFMZeroMotionProvider
@@ -31,8 +29,9 @@ def _to_numpy_tree(value):
 
 def load_expert_trajectories_from_bfmzero_manager_motion_lib(env: "BFMZeroManagerVectorEnv", agent_cfg, device: str = "cpu"):
     provider = BFMZeroMotionProvider(
+        default_joint_pos=env.adapter.default_joint_pos,
         motion_file=env.motion_file,
-        spec=env.adapter.spec,
+        robot_runtime=env.adapter.robot_runtime,
         num_envs=env.num_envs,
         device=env.device,
         base_ang_vel_obs_scale=getattr(env.adapter, "base_ang_vel_obs_scale", None),
@@ -137,7 +136,7 @@ class BFMZeroManagerVectorEnv(VectorEnv):
             )
         self.observation_space = gymnasium.spaces.Dict(observation_spaces)
 
-        action_limit = float(adapter.spec.normalize_action_from)
+        action_limit = float(adapter.robot_runtime.normalize_action_from)
         self.single_action_space = gymnasium.spaces.Box(
             low=-action_limit,
             high=action_limit,
@@ -271,7 +270,7 @@ class BFMZeroManagerIsaacConfig(BaseConfig):
 
     device: str = "cuda:0"
     lafan_tail_path: str = BFMZERO_DEFAULT_MOTION_FILE
-    robot_config: str = BFMZERO_NO_HEAD_ROBOT_CONFIG
+    robot_config: str = BFMZERO_DEFAULT_ROBOT_CONFIG
     enable_cameras: bool = False
     headless: bool = True
     max_episode_length_s: float | None = 10.0
@@ -306,8 +305,6 @@ class BFMZeroManagerIsaacConfig(BaseConfig):
 
         from bfm.manager_envs.mdp.adapter import BFMZeroManagerBuildConfig, BFMZeroManagerVectorEnvAdapter
 
-        spec = load_bfmzero_g1_spec(self.robot_config)
-        assert_bfmzero_spec_consistent(spec)
         motion_file = resolve_repo_path(self.lafan_tail_path)
         adapter = BFMZeroManagerVectorEnvAdapter.build(
             BFMZeroManagerBuildConfig(

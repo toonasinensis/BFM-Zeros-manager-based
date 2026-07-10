@@ -9,7 +9,9 @@ REMOTE_HOST="${BFM_REMOTE_HOST:-47.107.87.125}"
 REMOTE="${REMOTE_USER}@${REMOTE_HOST}"
 REMOTE_DIR="${BFM_REMOTE_DIR:-/home/xiechunyang/wt_ws/wt_wbc/BFM-Zero-ManagerOnly}"
 
-MOTION_FILE="${BFM_MOTION_FILE:-${REMOTE_DIR}/bfm/data/named_lafan_10s}"
+MOTION_DATA_LOCAL="${BFM_MOTION_DATA_LOCAL:-bfm/data/named_lafan_10s}"
+MOTION_FILE="${BFM_MOTION_FILE:-${REMOTE_DIR}/${MOTION_DATA_LOCAL}}"
+ROBOT_CONFIG="${BFM_ROBOT_CONFIG:-g1/g1_29dof_hard_waist_no_head}"
 #下面这些非必要不改：：：：：：：：：：：：：
 ONLINE_ENVS="${BFM_ONLINE_ENVS:-1024}"
 NUM_ENV_STEPS="${BFM_NUM_ENV_STEPS:-384000000}"
@@ -98,6 +100,9 @@ Useful environment overrides:
   BFM_CHECKPOINT_BUFFER=$CHECKPOINT_BUFFER
   BFM_BASE_ANG_VEL_OBS_SCALE=$BASE_ANG_VEL_OBS_SCALE
   BFM_EXPERT_BASE_ANG_VEL_OBS_SCALE=$EXPERT_BASE_ANG_VEL_OBS_SCALE
+  BFM_MOTION_DATA_LOCAL=$MOTION_DATA_LOCAL
+  BFM_MOTION_FILE=$MOTION_FILE
+  BFM_ROBOT_CONFIG=$ROBOT_CONFIG
   BFM_WANDB_NAME=$WANDB_NAME
 
 This script intentionally does not store passwords. Use SSH keys, or let ssh/rsync prompt.
@@ -106,8 +111,10 @@ USAGE
 
 remote_bash() {
   local remote_dir_q
+  local motion_data_local_q
   remote_dir_q="$(printf "%q" "$REMOTE_DIR")"
-  "${SSH_CMD[@]}" "$REMOTE" "REMOTE_DIR=${remote_dir_q} bash -s"
+  motion_data_local_q="$(printf "%q" "$MOTION_DATA_LOCAL")"
+  "${SSH_CMD[@]}" "$REMOTE" "REMOTE_DIR=${remote_dir_q} MOTION_DATA_LOCAL=${motion_data_local_q} bash -s"
 }
 
 remote_quote() {
@@ -133,7 +140,7 @@ echo "pwd=$(pwd)"
 echo "target=${REMOTE_DIR}"
 if [[ -d "${REMOTE_DIR}" ]]; then
   ls -ld "${REMOTE_DIR}"
-  find "${REMOTE_DIR}/bfm/data/named_lafan_10s" -maxdepth 1 -type f 2>/dev/null | wc -l | awk '{print "named_lafan_10s_files="$1}'
+  find "${REMOTE_DIR}/${MOTION_DATA_LOCAL}" -maxdepth 1 -type f 2>/dev/null | wc -l | awk -v name="${MOTION_DATA_LOCAL}" '{print name "_files=" $1}'
 fi
 echo "tmux=$(command -v tmux || true)"
 echo "uv=$(command -v uv || command -v "${HOME}/.local/bin/uv" || true)"
@@ -171,19 +178,20 @@ sync_repo() {
 
   rsync -az \
     -e "$RSYNC_SSH" \
-    README.md README_MANAGER_ONLY.md pyproject.toml uv.lock "$REMOTE:$REMOTE_DIR/"
-
-  rsync -az \
-    -e "$RSYNC_SSH" \
     bfm/data/name.py "$REMOTE:$REMOTE_DIR/bfm/data/"
 
   rsync -az --delete \
     -e "$RSYNC_SSH" \
     bfm/data/robots/ "$REMOTE:$REMOTE_DIR/bfm/data/robots/"
 
+  if [[ ! -d "$MOTION_DATA_LOCAL" ]]; then
+    echo "Motion data directory is missing locally: $MOTION_DATA_LOCAL" >&2
+    exit 2
+  fi
+  "${SSH_CMD[@]}" "$REMOTE" "mkdir -p $(remote_quote "$REMOTE_DIR/$(dirname "$MOTION_DATA_LOCAL")")"
   rsync -az --delete \
     -e "$RSYNC_SSH" \
-    bfm/data/named_lafan_10s/ "$REMOTE:$REMOTE_DIR/bfm/data/named_lafan_10s/"
+    "$MOTION_DATA_LOCAL/" "$REMOTE:$REMOTE_DIR/$MOTION_DATA_LOCAL/"
 
   remote_bash <<'REMOTE'
 set -euo pipefail
@@ -192,7 +200,7 @@ find bfm -type d -name __pycache__ -prune -exec rm -rf {} + 2>/dev/null || true
 find scripts -type d -name __pycache__ -prune -exec rm -rf {} + 2>/dev/null || true
 find bfm scripts -type d -empty -delete 2>/dev/null || true
 echo "sync_done target=${REMOTE_DIR}"
-find bfm/data/named_lafan_10s -maxdepth 1 -type f | wc -l | awk '{print "named_lafan_10s_files="$1}'
+find "${MOTION_DATA_LOCAL}" -maxdepth 1 -type f | wc -l | awk -v name="${MOTION_DATA_LOCAL}" '{print name "_files=" $1}'
 REMOTE
 }
 
@@ -295,6 +303,7 @@ export WANDB_MODE=disabled
   --settings.work-dir "${smoke_dir}" \\
   --settings.no-compile-model \\
   --settings.motion-file "${MOTION_FILE}" \\
+  --settings.robot-config "${ROBOT_CONFIG}" \\
   --settings.base-ang-vel-obs-scale "${BASE_ANG_VEL_OBS_SCALE}" \\
   --settings.expert-base-ang-vel-obs-scale "${EXPERT_BASE_ANG_VEL_OBS_SCALE}" \\
   --settings.online-parallel-envs 4 \\
@@ -358,6 +367,7 @@ echo "host=\$(hostname)"
 echo "cuda_visible_devices=\${CUDA_VISIBLE_DEVICES}"
 echo "work_dir=${WORK_DIR}"
 echo "motion_file=${MOTION_FILE}"
+echo "robot_config=${ROBOT_CONFIG}"
 echo "base_ang_vel_obs_scale=${BASE_ANG_VEL_OBS_SCALE}"
 echo "expert_base_ang_vel_obs_scale=${EXPERT_BASE_ANG_VEL_OBS_SCALE}"
 echo "wandb_name=${WANDB_NAME}"
@@ -369,6 +379,7 @@ set +e
   --settings.work-dir "${WORK_DIR}" \\
   --settings.no-compile-model \\
   --settings.motion-file "${MOTION_FILE}" \\
+  --settings.robot-config "${ROBOT_CONFIG}" \\
   --settings.base-ang-vel-obs-scale "${BASE_ANG_VEL_OBS_SCALE}" \\
   --settings.expert-base-ang-vel-obs-scale "${EXPERT_BASE_ANG_VEL_OBS_SCALE}" \\
   --settings.online-parallel-envs "${ONLINE_ENVS}" \\

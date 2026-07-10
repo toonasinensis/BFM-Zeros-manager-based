@@ -138,8 +138,9 @@ class BFMZeroManagerTrackingEvaluation:
 
     def _build_reference_provider(self, env: BFMZeroManagerVectorEnv) -> BFMZeroMotionProvider:
         return BFMZeroMotionProvider(
+            default_joint_pos=env.adapter.default_joint_pos,
             motion_file=env.motion_file,
-            spec=env.adapter.spec,
+            robot_runtime=env.adapter.robot_runtime,
             num_envs=env.num_envs,
             device=env.device,
         )

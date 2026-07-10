@@ -27,25 +27,31 @@ from bfm.manager_envs.config.env_cfg import (
     penalized_contact_body_names,
 )
 from bfm.manager_envs.mdp import rewards as bfm_rewards
-
-from .g1_spec import (
+from bfm.manager_envs.mdp.spec import (
     BFMZERO_BASE_ANG_VEL_OBS_SCALE,
     BFMZERO_DEFAULT_MOTION_FILE,
-    BFMZERO_ROBOT_CONFIG,
-    BFMZeroG1Spec,
-    assert_bfmzero_spec_consistent,
-    load_bfmzero_g1_spec,
+    BFMZERO_DEFAULT_ROBOT_CONFIG,
+    BFMZeroRobotSpec,
+    assert_robot_spec_consistent,
+    load_bfmzero_robot_spec,
 )
 
 
-def build_bfmzero_g1_articulation_cfg(spec: BFMZeroG1Spec | None = None) -> ArticulationCfg:
-    spec = spec or load_bfmzero_g1_spec()
+BFMZERO_ROBOT_CONFIG = BFMZERO_DEFAULT_ROBOT_CONFIG
+
+
+def assert_bfmzero_spec_consistent(spec: BFMZeroRobotSpec) -> None:
+    assert_robot_spec_consistent(spec, expected_num_actions=29)
+
+
+def build_bfmzero_articulation_cfg(spec: BFMZeroRobotSpec | None = None) -> ArticulationCfg:
+    spec = spec or load_bfmzero_robot_spec()
     assert_bfmzero_spec_consistent(spec)
     joint_pos = {name: float(spec.default_joint_angles[name]) for name in spec.dof_names}
     stiffness = {name: spec.p_gain_for_joint(name) for name in spec.dof_names}
     damping = {name: spec.d_gain_for_joint(name) for name in spec.dof_names}
-    return ArticulationCfg(
-        spawn=sim_utils.UsdFileCfg(
+    if spec.usd_path.is_file():
+        spawn_cfg = sim_utils.UsdFileCfg(
             usd_path=str(spec.usd_path),
             activate_contact_sensors=True,
             rigid_props=sim_utils.RigidBodyPropertiesCfg(
@@ -62,7 +68,36 @@ def build_bfmzero_g1_articulation_cfg(spec: BFMZeroG1Spec | None = None) -> Arti
                 solver_position_iteration_count=4,
                 solver_velocity_iteration_count=0,
             ),
-        ),
+        )
+    elif spec.asset_urdf_path is not None and spec.asset_urdf_path.is_file():
+        spawn_cfg = sim_utils.UrdfFileCfg(
+            asset_path=str(spec.asset_urdf_path),
+            fix_base=False,
+            merge_fixed_joints=False,
+            replace_cylinders_with_capsules=False,
+            activate_contact_sensors=True,
+            rigid_props=sim_utils.RigidBodyPropertiesCfg(
+                disable_gravity=False,
+                retain_accelerations=False,
+                linear_damping=0.0,
+                angular_damping=0.0,
+                max_linear_velocity=1000.0,
+                max_angular_velocity=1000.0,
+                max_depenetration_velocity=1.0,
+            ),
+            articulation_props=sim_utils.ArticulationRootPropertiesCfg(
+                enabled_self_collisions=True,
+                solver_position_iteration_count=4,
+                solver_velocity_iteration_count=0,
+            ),
+            joint_drive=sim_utils.UrdfConverterCfg.JointDriveCfg(
+                gains=sim_utils.UrdfConverterCfg.JointDriveCfg.PDGainsCfg(stiffness=0, damping=0)
+            ),
+        )
+    else:
+        raise FileNotFoundError(f"Robot asset not found: usd={spec.usd_path} urdf={spec.asset_urdf_path}")
+    return ArticulationCfg(
+        spawn=spawn_cfg,
         init_state=ArticulationCfg.InitialStateCfg(
             pos=(0.0, 0.0, 0.8),
             joint_pos=joint_pos,
@@ -83,11 +118,13 @@ def build_bfmzero_g1_articulation_cfg(spec: BFMZeroG1Spec | None = None) -> Arti
     )
 
 
-_SPEC = load_bfmzero_g1_spec()
-_ROBOT_CFG = build_bfmzero_g1_articulation_cfg(_SPEC)
+build_bfmzero_g1_articulation_cfg = build_bfmzero_articulation_cfg
+
+_SPEC = load_bfmzero_robot_spec()
+_ROBOT_CFG = build_bfmzero_articulation_cfg(_SPEC)
 
 
-def _ankle_roll_joint_names(spec: BFMZeroG1Spec) -> list[str]:
+def _ankle_roll_joint_names(spec: BFMZeroRobotSpec) -> list[str]:
     return list(spec.ankle_roll_dof_names)
 
 
@@ -168,11 +205,10 @@ class BFMZeroManagerEnvCfg(BFMZeroBaseManagerEnvCfg):
     rewards: G1RewardsCfg = G1RewardsCfg()
 
 
-def apply_bfmzero_spec_to_manager_cfg(cfg: BFMZeroManagerEnvCfg, spec: BFMZeroG1Spec) -> None:
+def apply_bfmzero_spec_to_manager_cfg(cfg: BFMZeroManagerEnvCfg, spec: BFMZeroRobotSpec) -> None:
     assert_bfmzero_spec_consistent(spec)
     apply_base_spec_to_manager_cfg(cfg, spec)
-    cfg.scene.robot = build_bfmzero_g1_articulation_cfg(spec).replace(prim_path="{ENV_REGEX_NS}/Robot")
-    cfg.commands.motion.load_robot_spec = load_bfmzero_g1_spec
+    cfg.scene.robot = build_bfmzero_articulation_cfg(spec).replace(prim_path="{ENV_REGEX_NS}/Robot")
 
     all_joints = all_joint_cfg(spec)
     feet = feet_body_names(spec)
@@ -203,7 +239,7 @@ def apply_bfmzero_spec_to_manager_cfg(cfg: BFMZeroManagerEnvCfg, spec: BFMZeroG1
     )
 
 
-def enable_bfmzero_domain_randomization(cfg: BFMZeroManagerEnvCfg, spec: BFMZeroG1Spec) -> None:
+def enable_bfmzero_domain_randomization(cfg: BFMZeroManagerEnvCfg, spec: BFMZeroRobotSpec) -> None:
     enable_base_domain_randomization(cfg, spec)
 
 
@@ -221,7 +257,7 @@ def build_bfmzero_manager_env(
     enable_domain_randomization: bool = False,
     render_mode: str | None = None,
 ) -> ManagerBasedRLEnv:
-    spec = load_bfmzero_g1_spec(robot_config)
+    spec = load_bfmzero_robot_spec(robot_config)
     cfg = BFMZeroManagerEnvCfg()
     apply_bfmzero_spec_to_manager_cfg(cfg, spec)
     if enable_domain_randomization:

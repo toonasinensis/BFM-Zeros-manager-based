@@ -19,8 +19,9 @@ def load_manager_expert_trajectories(
     base_ang_vel_obs_scale: float | None = None,
 ):
     provider = BFMZeroMotionProvider(
+        default_joint_pos=env.adapter.default_joint_pos,
         motion_file=env.motion_file,
-        spec=env.adapter.spec,
+        robot_runtime=env.adapter.robot_runtime,
         num_envs=env.num_envs,
         device=env.device,
         base_ang_vel_obs_scale=base_ang_vel_obs_scale,

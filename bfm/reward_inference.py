@@ -23,10 +23,10 @@ from torch.utils._pytree import tree_map
 import bfm
 from bfm.agents.buffers.trajectory import TrajectoryDictBufferMultiDim, get_idxs
 from bfm.agents.buffers.transition import DictBuffer
-from bfm.manager_envs.g1.spec import (
-    BFMZERO_ROBOT_CONFIG,
+from bfm.manager_envs.mdp.spec import (
+    BFMZERO_DEFAULT_ROBOT_CONFIG,
     assert_model_matches_bfmzero_contract,
-    load_bfmzero_g1_spec,
+    load_bfmzero_robot_spec,
     resolve_repo_path,
 )
 from bfm.reward_tasks import RewardFunction, make_from_name
@@ -102,7 +102,7 @@ def _resolve_robot_config(model_folder: Path, robot_config: str | None) -> str:
         configured = config.get("env", {}).get("robot_config")
         if configured:
             return str(configured)
-    return BFMZERO_ROBOT_CONFIG
+    return BFMZERO_DEFAULT_ROBOT_CONFIG
 
 
 def _resolve_reward_xml(path: Path | None) -> Path:
@@ -273,7 +273,7 @@ def _rollout_reward_z(
     real_time: bool,
     real_time_dt: float,
 ) -> dict[str, float]:
-    spec = load_bfmzero_g1_spec(robot_config)
+    spec = load_bfmzero_robot_spec(robot_config)
     env = LightweightG1MujocoEnv(
         spec=spec,
         device=device,
