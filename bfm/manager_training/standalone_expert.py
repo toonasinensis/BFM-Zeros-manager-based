@@ -54,7 +54,7 @@ def load_manager_expert_trajectories(
 
         ref_dof_pos = motion_res["dof_pos"] - provider.default_joint_pos
         ref_dof_vel = motion_res["dof_vel"]
-        ref_base_ang_vel = ref_body_angular_vels[:, 0] * provider.base_ang_vel_obs_scale
+        ref_base_ang_vel = quat_rotate_inverse(ref_body_rots_xyzw[:, 0], ref_body_angular_vels[:, 0], w_last=True) * provider.base_ang_vel_obs_scale
         projected_gravity = quat_rotate_inverse(
             ref_body_rots_xyzw[:, 0],
             provider.gravity_vec.repeat(privileged_state.shape[0], 1),

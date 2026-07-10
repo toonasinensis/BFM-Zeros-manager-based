@@ -68,9 +68,9 @@ CUDA_VISIBLE_DEVICES=2 ACCEPT_EULA=Y .venv/bin/python -m bfm.train_roban_manager
   --settings.device cuda:0 \
   --settings.agent-device cuda \
   --settings.buffer-device cuda \
-  --settings.work-dir results/bfmzero-roban-manager-somalafan1-regcoeff0.02 \
+  --settings.work-dir results/bfmzero-roban-manager-somalafan1-motion \
   --settings.motion-file bfm/data/named_roban_lafan_10s \
-  --settings.wandb-name bfmzero-roban-manager-slim-dr-physgpu3 \
+  --settings.wandb-name bfmzero-roban-manager-somalafan1-motion \
   --settings.wandb-group bfmzero-roban-manager-slim-dr \
   --settings.use-wandb \
   --settings.enable-domain-randomization
@@ -91,7 +91,7 @@ CUDA_VISIBLE_DEVICES=1 ACCEPT_EULA=Y .venv/bin/python -m bfm.train_roban_manager
 ### tracking inference
 ```bash
 LOGURU_LEVEL=WARNING CUDA_VISIBLE_DEVICES=0 ACCEPT_EULA=Y .venv/bin/python -m bfm.tracking_inference_manager \
-  --model-folder results/bfmzero-roban-manager-somalafan1-regcoeff0.002 \
+  --model-folder results/bfmzero-roban-manager-dofvel \
   --robot-config roban/roban_21dof \
   --motion-list 0 \
   --steps 500 \
@@ -99,6 +99,8 @@ LOGURU_LEVEL=WARNING CUDA_VISIBLE_DEVICES=0 ACCEPT_EULA=Y .venv/bin/python -m bf
   --no-headless \
   --show-reference-keypoints \
   --base-ang-vel-obs-scale 0.25
+
+  bfmzero-roban-manager-somalafan1
 ```
 
 

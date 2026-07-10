@@ -241,7 +241,7 @@ def build_bfmzero_aux_agent_config(*, batch_size: int, compile_model: bool, agen
             rollout_expert_trajectories=True,
             rollout_expert_trajectories_length=250,
             rollout_expert_trajectories_percentage=0.5,
-            lr_discriminator=1e-06,     #1e-05
+            lr_discriminator=1e-05,     #1e-05
             lr_critic=0.0003,
             critic_target_tau=0.005,
             critic_pessimism_penalty=0.5,

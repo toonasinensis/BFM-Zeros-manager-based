@@ -216,7 +216,7 @@ class BFMZeroMotionProvider:
         )
         max_local_self_obs = torch.cat([value for value in obs_dict.values()], dim=-1)
         base_quat_xyzw = ref_body_rots_xyzw[:, 0]
-        ref_base_ang_vel = ref_body_angular_vels[:, 0] * self.base_ang_vel_obs_scale
+        ref_base_ang_vel = quat_rotate_inverse(base_quat_xyzw, ref_body_angular_vels[:, 0], w_last=True) * self.base_ang_vel_obs_scale
         projected_gravity = quat_rotate_inverse(
             base_quat_xyzw,
             self.gravity_vec.repeat(max_local_self_obs.shape[0], 1),
