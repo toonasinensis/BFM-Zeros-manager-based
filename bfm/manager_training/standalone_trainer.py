@@ -1,3 +1,4 @@
+      
 from __future__ import annotations
 
 import json
@@ -19,20 +20,6 @@ from .standalone_context import TrainContext, TrainRuntime, TrainState
 from .standalone_hooks import AgentUpdateHook, CheckpointHook, EvaluationHook, HookList, TrainLogHook
 
 TRAIN_LOG_FILENAME = "train_log.txt"
-
-
-def _randomize_episode_length_buf_once(train_env) -> None:
-    episode_length_buf = train_env.episode_length_buf
-    max_episode_length = int(getattr(train_env.unwrapped, "max_episode_length", 0) or 0)
-    if max_episode_length <= 1:
-        return
-    episode_length_buf[:] = torch.randint(
-        0,
-        max_episode_length,
-        episode_length_buf.shape,
-        device=episode_length_buf.device,
-        dtype=episode_length_buf.dtype,
-    )
 
 
 class StandaloneManagerTrainer:
@@ -135,7 +122,6 @@ class StandaloneManagerTrainer:
 
     def _make_context(self, replay_buffer) -> TrainContext:
         td, info = self.train_env.reset()
-        _randomize_episode_length_buf_once(self.train_env)
         runtime = TrainRuntime(
             cfg=self.cfg,
             work_dir=self.work_dir,
@@ -230,3 +216,5 @@ class StandaloneManagerTrainer:
             progb.update(self.cfg.online_parallel_envs)
         hooks.close(ctx)
         self.train_env.close()
+
+    

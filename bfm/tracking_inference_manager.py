@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 os.environ["MUJOCO_GL"] = "egl"
@@ -30,6 +31,48 @@ MODEL_NAME_TO_CLASS = {
     "FBcprModel": FBcprModel,
     "FBcprAuxModel": FBcprAuxModel,
 }
+
+
+@dataclass
+class _KeyboardPushHook:
+    """Translate a viewer key press into a one-shot push request."""
+
+    key: str
+    pending: int = 0
+    subscription: object | None = None
+
+    def install(self) -> None:
+        import carb
+        import omni.appwindow
+
+        key_name = self.key.strip().upper()
+        keyboard_key = getattr(carb.input.KeyboardInput, key_name, None)
+        if keyboard_key is None:
+            raise ValueError(f"Unknown keyboard key {self.key!r}; use a carb KeyboardInput name such as P or SPACE.")
+        keyboard = omni.appwindow.get_default_app_window().get_keyboard()
+        input_interface = carb.input.acquire_input_interface()
+
+        def on_keyboard_event(event, *_args):
+            if event.type == carb.input.KeyboardEventType.KEY_PRESS and event.input == keyboard_key:
+                self.pending += 1
+            return True
+
+        self.subscription = input_interface.subscribe_to_keyboard_events(keyboard, on_keyboard_event)
+        print(f"Keyboard push enabled: key={key_name}", flush=True)
+
+    def consume(self) -> bool:
+        if self.pending <= 0:
+            return False
+        self.pending -= 1
+        return True
+
+    def close(self) -> None:
+        if self.subscription is not None:
+            try:
+                self.subscription.unsubscribe()
+            except AttributeError:
+                pass
+            self.subscription = None
 
 
 def _resolve_checkpoint(model_folder: Path, checkpoint_dir: Path | None) -> Path:
@@ -354,6 +397,10 @@ def main(
     disable_domain_randomization: bool = False,
     show_reference_keypoints: bool = False,
     reference_keypoint_radius: float = 0.035,
+    push_key: str = "P",
+    push_velocity: float = 2.0,
+    push_axis: str = "x",
+    push_duration_steps: int = 1,
 ):
     model_folder = Path(model_folder)
     checkpoint = _resolve_checkpoint(model_folder, checkpoint_dir)
@@ -415,6 +462,19 @@ def main(
     try:
         assert_model_matches_bfmzero_contract(model, expected_action_dim=adapter.num_actions)
         print(f"Manager inference robot_config={resolved_robot_config}", flush=True)
+        push_axis_name = push_axis.strip().lower()
+        if push_axis_name not in {"x", "y", "z"}:
+            raise ValueError(f"push_axis must be one of x/y/z, got {push_axis!r}")
+        push_axis_index = {"x": 0, "y": 1, "z": 2}[push_axis_name]
+        push_duration_steps = max(1, int(push_duration_steps))
+        keyboard_push = None if headless else _KeyboardPushHook(push_key)
+        if keyboard_push is not None:
+            keyboard_push.install()
+            print(
+                f"Push config: velocity={float(push_velocity):g} m/s axis={push_axis_name} "
+                f"duration_steps={push_duration_steps}",
+                flush=True,
+            )
         reference_markers = _make_reference_keypoint_markers(reference_keypoint_radius) if show_reference_keypoints else None
         if reference_markers is not None:
             print(
@@ -492,6 +552,7 @@ def main(
                 "body_pos_error_max": [],
             }
             action_abs_max_by_joint = torch.zeros(adapter.num_actions, dtype=torch.float32)
+            push_steps_remaining = 0
 
             frames = []
             expert_video = None
@@ -525,6 +586,18 @@ def main(
                         raise FloatingPointError(f"Non-finite action at step {step}.")
                     if debug_compare and step < 3:
                         _print_tensor_stats(f"action motion={motion_id} step={step}", action)
+                    if keyboard_push is not None and keyboard_push.consume():
+                        push_steps_remaining = push_duration_steps
+                        print(
+                            f"Applying push: {float(push_velocity):g} m/s along {push_axis_name} "
+                            f"for {push_duration_steps} step(s)",
+                            flush=True,
+                        )
+                    if push_steps_remaining > 0:
+                        root_velocity = adapter.robot.data.root_vel_w[:, :3].clone()
+                        root_velocity[:, push_axis_index] += float(push_velocity)
+                        adapter.apply_base_velocity_push(root_velocity)
+                        push_steps_remaining -= 1
                     action_abs = action.detach().abs().float().cpu()
                     metrics["action_abs_max"] = max(metrics["action_abs_max"], float(action_abs.max().item()))
                     metrics["action_abs_mean"].append(float(action_abs.mean().item()))
@@ -609,6 +682,8 @@ def main(
             json.dump(all_metrics, f, indent=2, sort_keys=True)
         print(f"Saved manager inference summary to {summary_path}", flush=True)
     finally:
+        if "keyboard_push" in locals() and keyboard_push is not None:
+            keyboard_push.close()
         adapter.close()
 
 

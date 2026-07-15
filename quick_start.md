@@ -97,7 +97,7 @@ LOGURU_LEVEL=WARNING CUDA_VISIBLE_DEVICES=0 ACCEPT_EULA=Y .venv/bin/python -m bf
   --steps 500 \
   --device cuda:0 \
   --no-headless \
-  --show-reference-keypoints \
+  --show-reference \
   --base-ang-vel-obs-scale 0.25
 
   bfmzero-roban-manager-somalafan1

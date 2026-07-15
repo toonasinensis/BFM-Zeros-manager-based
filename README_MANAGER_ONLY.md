@@ -62,9 +62,33 @@ CUDA_VISIBLE_DEVICES=3 ACCEPT_EULA=Y .venv/bin/python -m bfm.tracking_inference_
 cd /home/thl/wt_wbc/BFM-Zero-ManagerOnly
 
 
+CUDA_VISIBLE_DEVICES=0 ACCEPT_EULA=Y .venv/bin/python -m bfm.tracking_inference_manager \
+  --model-folder /home/thl/wt_wbc/BFM-Zero-ManagerOnly/results/bfmzero-roban-manager-somalafan1-motion \
+  --data-path /home/thl/wt_wbc/BFM-Zero-ManagerOnly/bfm/data/named_roban_lafan \
+  --motion-list 0 \
+  --steps 100000000000 \
+  --device cuda:0 \
+  --no-headless
+
+
+
+CUDA_VISIBLE_DEVICES=0 ACCEPT_EULA=Y .venv/bin/python \
+  -m bfm.tracking_inference_manager \
+  --model-folder /home/thl/wt_wbc/BFM-Zero-ManagerOnly/results/bfmzero-roban-manager-somalafan1-motion \
+  --data-path /home/thl/wt_wbc/BFM-Zero-ManagerOnly/bfm/data/named_roban_lafan \
+  --motion-list 0 \
+  --steps 100000000000 \
+  --show-reference-keypoints \
+  --device cuda:0 \
+  --no-headless \
+  --push-key P \
+  --push-velocity 2.0 \
+  --push-axis x \
+  --push-duration-steps 1
+
 MUJOCO_GL=glfw PYTHONBREAKPOINT=0 .venv/bin/python \
   -m bfm.tracking_inference_mujoco \
-  --model-folder results/bfmzero-manager-named50hz-smoothsigma5-ablation-cuda0 \
+  --model-folder /home/thl/wt_wbc/BFM-Zero-ManagerOnly/results/bfmzero-roban-manager-somalafan1-motion \
   --data-path /home/thl/wt_wbc/BFM-Zero-ManagerOnly/bfm/data/named_lafan \
   --motion-list 25 \
   --steps 100000 \
@@ -84,7 +108,7 @@ cd /home/thl/wt_wbc/BFM-Zero-ManagerOnly
 
 MUJOCO_GL=egl PYTHONBREAKPOINT=0 /home/thl/wt_wbc/BFM-Zero/.venv/bin/python \
   -m bfm.reward_inference \
-  --model-folder /home/thl/wt_wbc/BFM-Zero/results/bfmzero-manager-nohead-minimal-cuda0 \
+  --model-folder results/bfmzero-manager-named50hz-smoothsigma5-ablation-cuda0 \
   --tasks move-ego-0-0 \
   --num-samples 128 \
   --n-inferences 1 \

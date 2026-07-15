@@ -363,6 +363,13 @@ class BFMZeroManagerVectorEnvAdapter:
     def get_observation(self) -> dict[str, torch.Tensor]:
         return self._observation_from_terms(self._compute_terms())
 
+    def apply_base_velocity_push(self, velocity_w: torch.Tensor) -> None:
+        """Overwrite the base world velocity for one simulation update."""
+        velocity_w = velocity_w.to(device=self.device, dtype=torch.float32).reshape(self.num_envs, 3)
+        root_velocity = self.robot.data.root_vel_w.clone()
+        root_velocity[:, :3] = velocity_w
+        self.robot.write_root_velocity_to_sim(root_velocity)
+
     def reset(self) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
         self.unwrapped.reset()
         self.history.reset()

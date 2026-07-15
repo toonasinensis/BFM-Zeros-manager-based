@@ -131,11 +131,20 @@ class LightweightG1MujocoEnv:
         self.model = mujoco.MjModel.from_xml_path(str(self.mujoco_xml))
         self.model.opt.timestep = 1.0 / float(physics_fps)
         self.data = mujoco.MjData(self.model)
+        self.floor_geom_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_GEOM, "floor")
         self.viewer = None
         self.show_reference = bool(show_reference)
         self.base_ang_vel_obs_scale = float(base_ang_vel_obs_scale)
-        self.reference_marker_pos: np.ndarray | None = None
-        self.reference_marker_size = 0.035
+        # A second, kinematic copy of the robot is rendered in the viewer as
+        # the reference motion.  It is deliberately not stepped or actuated.
+        # Its mesh assets are the same as the main model, so the generated
+        # MjvGeom records can be copied into the viewer's user scene.
+        self.reference_qpos: np.ndarray | None = None
+        self.reference_scene = mujoco.MjvScene(self.model, maxgeom=max(256, self.model.ngeom * 2))
+        self.reference_option = mujoco.MjvOption()
+        self.reference_camera = mujoco.MjvCamera()
+        self.reference_camera.type = mujoco.mjtCamera.mjCAMERA_FREE
+        self.reference_rgba = np.array([0.1, 0.65, 1.0, 0.38], dtype=np.float32)
 
         self.dt = float(self.model.opt.timestep)
         self.decimation = max(1, int(control_decimation))
@@ -153,6 +162,8 @@ class LightweightG1MujocoEnv:
         self.last_action = torch.zeros(1, spec.num_actions, dtype=torch.float32, device=self.device)
         self.history = BFMZeroHistory(1, self.device, spec.num_actions)
         self.body_ids: np.ndarray | None = None
+        self.joint_qpos_indexes: np.ndarray | None = None
+        self.joint_dof_indexes: np.ndarray | None = None
         self.ctrl_offset = 0
         self.last_step_debug: dict[str, np.ndarray] = {}
 
@@ -178,9 +189,21 @@ class LightweightG1MujocoEnv:
             self.viewer = None
 
     def _assert_order_contract(self) -> None:
-        joint_names = tuple(mujoco.mj_id2name(self.model, mujoco.mjtObj.mjOBJ_JOINT, i) for i in range(1, self.model.njnt))
-        if joint_names != self.spec.dof_names:
-            raise AssertionError(f"MuJoCo joint order mismatch: {joint_names} != {self.spec.dof_names}")
+        free_joint_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, "dummy_to_base_link")
+        if free_joint_id < 0 or self.model.jnt_type[free_joint_id] != mujoco.mjtJoint.mjJNT_FREE:
+            raise AssertionError("MuJoCo model must contain the free joint 'dummy_to_base_link'.")
+        if int(self.model.jnt_qposadr[free_joint_id]) != 0 or int(self.model.jnt_dofadr[free_joint_id]) != 0:
+            raise AssertionError("MuJoCo free joint must occupy qpos[:7] and qvel[:6].")
+
+        model_dof_names = tuple(
+            mujoco.mj_id2name(self.model, mujoco.mjtObj.mjOBJ_JOINT, joint_id)
+            for joint_id in range(self.model.njnt)
+            if self.model.jnt_type[joint_id] != mujoco.mjtJoint.mjJNT_FREE
+        )
+        if set(model_dof_names) != set(self.spec.dof_names) or len(model_dof_names) != len(self.spec.dof_names):
+            raise AssertionError(f"MuJoCo joint names mismatch: {model_dof_names} != {self.spec.dof_names}")
+        qpos_indexes = []
+        dof_indexes = []
         body_ids = []
         for body_name in self.spec.body_names:
             body_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, body_name)
@@ -188,6 +211,12 @@ class LightweightG1MujocoEnv:
                 raise AssertionError(f"MuJoCo body {body_name!r} from spec.body_names was not found.")
             body_ids.append(body_id)
         self.body_ids = np.asarray(body_ids, dtype=np.int32)
+        for joint_name in self.spec.dof_names:
+            joint_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, joint_name)
+            qpos_indexes.append(int(self.model.jnt_qposadr[joint_id]))
+            dof_indexes.append(int(self.model.jnt_dofadr[joint_id]))
+        self.joint_qpos_indexes = np.asarray(qpos_indexes, dtype=np.int32)
+        self.joint_dof_indexes = np.asarray(dof_indexes, dtype=np.int32)
         self.ctrl_offset = int(self.model.nu - self.spec.num_actions)
         if self.ctrl_offset < 0:
             raise AssertionError(f"MuJoCo model has only {self.model.nu} actuators for {self.spec.num_actions} actions.")
@@ -218,16 +247,20 @@ class LightweightG1MujocoEnv:
 
         self.data.qpos[:3] = root_pos
         self.data.qpos[3:7] = root_quat_xyzw[[3, 0, 1, 2]]
-        self.data.qpos[7:] = dof_pos
+        self.data.qpos[self.joint_qpos_indexes] = dof_pos
         self.data.qvel[:3] = root_lin_vel
         self.data.qvel[3:6] = root_ang_vel
-        self.data.qvel[6:] = dof_vel
+        self.data.qvel[self.joint_dof_indexes] = dof_vel
         mujoco.mj_forward(self.model, self.data)
 
         self.last_action.zero_()
         self.history.reset()
         obs = self.observation(add_to_history=True)
-        self._set_reference_markers(ref_dict["ref_body_pos"][frame_id].detach().cpu().numpy())
+        self.set_reference_qpos(
+            base_pos=ref_dict["ref_body_pos"][frame_id, 0].detach().cpu().numpy(),
+            base_quat_xyzw=ref_dict["ref_body_rots_xyzw"][frame_id, 0].detach().cpu().numpy(),
+            joint_pos=ref_dict["dof_pos"][frame_id].detach().cpu().numpy(),
+        )
         self._sync_viewer()
         self.last_step_debug = {
             "reset_qpos": self.data.qpos.copy(),
@@ -246,8 +279,8 @@ class LightweightG1MujocoEnv:
         base_ang_vel = torch.tensor(self.data.qvel[3:6], dtype=torch.float32, device=self.device).reshape(1, 3)
         base_ang_vel = base_ang_vel * self.base_ang_vel_obs_scale
 
-        joint_pos = torch.tensor(self.data.qpos[7:], dtype=torch.float32, device=self.device).reshape(1, -1)
-        joint_vel = torch.tensor(self.data.qvel[6:], dtype=torch.float32, device=self.device).reshape(1, -1)
+        joint_pos = torch.tensor(self.data.qpos[self.joint_qpos_indexes], dtype=torch.float32, device=self.device).reshape(1, -1)
+        joint_vel = torch.tensor(self.data.qvel[self.joint_dof_indexes], dtype=torch.float32, device=self.device).reshape(1, -1)
         dof_pos = joint_pos - self.default_joint_pos
 
         body_pos = torch.tensor(self.data.xpos[self.body_ids], dtype=torch.float32, device=self.device).reshape(1, -1, 3)
@@ -307,7 +340,7 @@ class LightweightG1MujocoEnv:
             actions_scaled = actions_scaled * self.action_rescale
         return self.default_joint_pos + actions_scaled
 
-    def step(self, action: torch.Tensor, *, reference_pos: np.ndarray | None = None) -> dict[str, torch.Tensor]:
+    def step(self, action: torch.Tensor, *, reference_qpos: np.ndarray | None = None) -> dict[str, torch.Tensor]:
         action = action.detach().to(device=self.device, dtype=torch.float32)
         if action.shape != (1, self.spec.num_actions):
             raise AssertionError(f"Action shape mismatch: {tuple(action.shape)} != {(1, self.spec.num_actions)}")
@@ -317,16 +350,16 @@ class LightweightG1MujocoEnv:
 
         torque = torch.zeros_like(target_pos)
         for _ in range(self.decimation):
-            qpos = torch.tensor(self.data.qpos[7:], dtype=torch.float32, device=self.device).reshape(1, -1)
-            qvel = torch.tensor(self.data.qvel[6:], dtype=torch.float32, device=self.device).reshape(1, -1)
+            qpos = torch.tensor(self.data.qpos[self.joint_qpos_indexes], dtype=torch.float32, device=self.device).reshape(1, -1)
+            qvel = torch.tensor(self.data.qvel[self.joint_dof_indexes], dtype=torch.float32, device=self.device).reshape(1, -1)
             torque = self.p_gains * (target_pos - qpos) - self.d_gains * qvel
             torque = torch.clamp(torque, -self.torque_limits, self.torque_limits)
             self.data.ctrl[self.ctrl_offset :] = torque.detach().cpu().numpy().reshape(-1)
             mujoco.mj_step(self.model, self.data)
 
         obs = self.observation(add_to_history=True)
-        if reference_pos is not None:
-            self._set_reference_markers(reference_pos)
+        if reference_qpos is not None:
+            self.reference_qpos = np.asarray(reference_qpos, dtype=np.float64).copy()
         self._sync_viewer()
         self.last_step_debug = {
             "raw_action": action.detach().cpu().numpy(),
@@ -341,32 +374,78 @@ class LightweightG1MujocoEnv:
         }
         return obs
 
-    def _set_reference_markers(self, positions: np.ndarray | None, size: float = 0.035) -> None:
-        if not self.show_reference or positions is None:
-            self.reference_marker_pos = None
+    def set_reference_qpos(
+        self,
+        *,
+        base_pos: np.ndarray,
+        base_quat_xyzw: np.ndarray,
+        joint_pos: np.ndarray,
+    ) -> None:
+        """Set the ghost robot pose from the original motion fields."""
+        self.reference_qpos = self.make_reference_qpos(
+            base_pos=base_pos,
+            base_quat_xyzw=base_quat_xyzw,
+            joint_pos=joint_pos,
+        )
+
+    def make_reference_qpos(
+        self,
+        *,
+        base_pos: np.ndarray,
+        base_quat_xyzw: np.ndarray,
+        joint_pos: np.ndarray,
+    ) -> np.ndarray:
+        qpos = np.zeros(self.model.nq, dtype=np.float64)
+        qpos[:3] = np.asarray(base_pos, dtype=np.float64).reshape(3)
+        quat_xyzw = np.asarray(base_quat_xyzw, dtype=np.float64).reshape(4)
+        qpos[3:7] = quat_xyzw[[3, 0, 1, 2]]  # MuJoCo stores quaternions as wxyz.
+        qpos[self.joint_qpos_indexes] = np.asarray(joint_pos, dtype=np.float64).reshape(-1)
+        if qpos.shape != (self.model.nq,):
+            raise ValueError(f"Reference qpos shape {qpos.shape} != {(self.model.nq,)}")
+        return qpos
+
+    @staticmethod
+    def _copy_mjv_geom(dst, src, rgba: np.ndarray) -> None:
+        """Copy a fully-resolved geom, including mesh metadata."""
+        for field in ("type", "dataid", "objtype", "objid", "category", "matid", "segid"):
+            setattr(dst, field, getattr(src, field))
+        for field in ("size", "pos", "mat", "rgba"):
+            setattr(dst, field, getattr(src, field))
+        dst.rgba[:] = rgba
+        dst.transparent = 1
+
+    def _update_reference_robot(self) -> None:
+        if self.viewer is None or not self.show_reference or self.reference_qpos is None:
             return
-        self.reference_marker_pos = np.asarray(positions, dtype=np.float64).reshape(-1, 3)
-        self.reference_marker_size = float(size)
+        reference_data = mujoco.MjData(self.model)
+        reference_data.qpos[:] = self.reference_qpos
+        mujoco.mj_forward(self.model, reference_data)
+        mujoco.mjv_updateScene(
+            self.model,
+            reference_data,
+            self.reference_option,
+            None,
+            self.reference_camera,
+            mujoco.mjtCatBit.mjCAT_ALL,
+            self.reference_scene,
+        )
+        with self.viewer.lock():
+            scene = self.viewer.user_scn
+            scene.ngeom = 0
+            # Copy only the robot. Geom ordering is not stable when the MJCF is
+            # regenerated, so identify the floor by name instead of by index.
+            for source in self.reference_scene.geoms[: self.reference_scene.ngeom]:
+                if source.objtype != mujoco.mjtObj.mjOBJ_GEOM or source.objid == self.floor_geom_id:
+                    continue
+                if scene.ngeom >= scene.maxgeom:
+                    break
+                self._copy_mjv_geom(scene.geoms[scene.ngeom], source, self.reference_rgba)
+                scene.ngeom += 1
 
     def _sync_viewer(self) -> None:
         if self.viewer is None:
             return
-        if self.reference_marker_pos is not None:
-            with self.viewer.lock():
-                scene = self.viewer.user_scn
-                scene.ngeom = 0
-                marker_size = np.array([self.reference_marker_size] * 3, dtype=np.float64)
-                marker_mat = np.eye(3, dtype=np.float64).reshape(-1)
-                for pos in self.reference_marker_pos[: len(scene.geoms)]:
-                    mujoco.mjv_initGeom(
-                        scene.geoms[scene.ngeom],
-                        mujoco.mjtGeom.mjGEOM_SPHERE,
-                        marker_size,
-                        pos,
-                        marker_mat,
-                        np.array([0.1, 0.65, 1.0, 0.65], dtype=np.float32),
-                    )
-                    scene.ngeom += 1
+        self._update_reference_robot()
         self.viewer.sync()
 
 
@@ -664,7 +743,11 @@ def main(
             if full_repo_warmup_step:
                 observation = env.step(
                     torch.zeros((1, env.spec.num_actions), dtype=torch.float32, device=device),
-                    reference_pos=ref_dict["ref_body_pos"][0].detach().cpu().numpy(),
+                    reference_qpos=env.make_reference_qpos(
+                        base_pos=ref_dict["ref_body_pos"][0, 0].detach().cpu().numpy(),
+                        base_quat_xyzw=ref_dict["ref_body_rots_xyzw"][0, 0].detach().cpu().numpy(),
+                        joint_pos=ref_dict["dof_pos"][0].detach().cpu().numpy(),
+                    ),
                 )
                 if debug_trace_path is not None:
                     _append_trace(trace, "warmup", env.last_step_debug)
@@ -708,11 +791,20 @@ def main(
                     )
                 metrics["action_abs_max"] = max(metrics["action_abs_max"], float(action.abs().max().detach().cpu().item()))
                 ref_index = min(step + 1, ref_dict["ref_body_pos"].shape[0] - 1)
-                observation = env.step(action, reference_pos=ref_dict["ref_body_pos"][ref_index].detach().cpu().numpy())
+                observation = env.step(
+                    action,
+                    reference_qpos=env.make_reference_qpos(
+                        base_pos=ref_dict["ref_body_pos"][ref_index, 0].detach().cpu().numpy(),
+                        base_quat_xyzw=ref_dict["ref_body_rots_xyzw"][ref_index, 0].detach().cpu().numpy(),
+                        joint_pos=ref_dict["dof_pos"][ref_index].detach().cpu().numpy(),
+                    ),
+                )
                 if debug_trace_path is not None and step < int(debug_trace_steps):
                     _append_trace(trace, f"step_{step}", env.last_step_debug)
                     _append_trace(trace, f"step_{step}_obs", observation)
-                joint_pos = torch.tensor(env.data.qpos[7:], dtype=torch.float32, device=device).reshape(1, -1)
+                joint_pos = torch.tensor(
+                    env.data.qpos[env.joint_qpos_indexes], dtype=torch.float32, device=device
+                ).reshape(1, -1)
                 target_joint = ref_dict["dof_pos"][ref_index : ref_index + 1].to(device)
                 metrics["joint_abs_error_mean"].append(float((joint_pos - target_joint).abs().mean().detach().cpu().item()))
                 metrics["completed_steps"] += 1
